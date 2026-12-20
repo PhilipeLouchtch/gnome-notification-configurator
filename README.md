@@ -38,6 +38,10 @@ notification behavior that would not fit the upstream project.
 Select **Visible Notifications → Layout → Grouped by App** in the preferences,
 globally or in a pattern override.
 
+<p align="center">
+  <img src="./assets/grouped-banners.png" alt="Grouped banners: a Chat pile with three cards, a Mail pile with two and a single Calendar banner side by side">
+</p>
+
 - All banners from one app that have not expired yet form a single pile. The
   top card is fully visible and up to two cards peek out underneath, styled
   with the same `second-in-stack` / `lower-in-stack` theme states GNOME uses in
@@ -45,7 +49,10 @@ globally or in a pattern override.
 - Piles from different apps are laid out side by side. The row is anchored to
   the configured horizontal position (left, center, right or fill) and grows
   inward from that edge. **Maximum Visible Apps** limits how many piles are
-  shown at once; further apps wait until a pile leaves
+  shown at once; further apps wait until a pile leaves, and also wait while
+  another pile would not fit on the screen
+- With the bottom vertical position, piles grow upward so the lower cards stay
+  on screen
 - **Pile Order** decides which card is on top:
   - **Newest on Top** - a new notification goes on top of its pile and gets a
     full timeout
@@ -64,6 +71,10 @@ globally or in a pattern override.
 - Monitor, vertical position, margins, colors, hidden bodies and title rows,
   fullscreen, Do Not Disturb and urgency settings all apply as before. Custom
   background colors are shaded on lower cards so the pile stays readable
+- **Rate limiting** applies before grouping. It is enabled by default and closes
+  any further notification from the same app within its threshold (5 seconds),
+  so a pile only grows when notifications arrive further apart. Disable it or
+  lower the threshold, globally or for the apps you want to pile up
 
 ## Features
 
@@ -166,6 +177,18 @@ When upgrading to a newer GNOME release, add its version to `shell-version` in
    - Check terminal output for logs in the nested shell session
    - Access Looking Glass debugger with `Alt+F2` → `lg` for interactive
      debugging
+
+### Screenshot tests
+
+`npm run screenshots` builds the extension in an Ubuntu 26.10 Docker container,
+starts a headless GNOME Shell with a virtual monitor, sends notifications and
+saves screenshots of each scenario to `screenshots/` (grouped piles, hover
+fan-out, expiry, pile order, bottom-right placement, the visible app limit and
+the list layout). A small helper extension in `scripts/screenshots` enables
+GNOME Shell's unsafe mode inside the container so the script can drive the
+shell over D-Bus. Pass `SCENES=grouped,expiry` to run a subset.
+
+`npm run screenshots:readme` regenerates `assets/grouped-banners.png`.
 
 ## Translations
 
