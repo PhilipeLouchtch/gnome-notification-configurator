@@ -71,10 +71,11 @@ globally or in a pattern override.
 - Monitor, vertical position, margins, colors, hidden bodies and title rows,
   fullscreen, Do Not Disturb and urgency settings all apply as before. Custom
   background colors are shaded on lower cards so the pile stays readable
-- **Rate limiting** applies before grouping. It is enabled by default and closes
-  any further notification from the same app within its threshold (5 seconds),
-  so a pile only grows when notifications arrive further apart. Disable it or
-  lower the threshold, globally or for the apps you want to pile up
+- **Rate limiting** applies before grouping and closes any further
+  notification from the same app within its threshold, which would keep piles
+  from growing. Choosing **Grouped by App** in the preferences therefore turns
+  rate limiting off (for a pattern, it switches on the pattern's rate-limiting
+  override with rate limiting disabled). You can turn it back on afterwards
 
 ## Features
 
