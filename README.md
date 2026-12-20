@@ -1,20 +1,69 @@
 <h1 align="center">
 	<img style="width:64px" src="./assets/logo.png" alt="Logo"><br>
   GNOME Notification Configurator<br>
-  <img style="width:512px" src="./assets/preview.png" alt="Screenshot">
+  <sub>personal fork</sub>
 </h1>
-<p align="center"><strong>Advanced GNOME notification capabilities including rate limiting, custom color theming per application, and notification positioning</strong></p>
 
-<div align="center">
+> [!IMPORTANT]
+> This is a personal fork of
+> [ExposedCat/gnome-notification-configurator](https://github.com/ExposedCat/gnome-notification-configurator).
+> It is **not intended to be merged back** upstream and is not published on
+> extensions.gnome.org. All credit for the original extension goes to its
+> author; please support the [upstream project](https://github.com/ExposedCat/gnome-notification-configurator)
+> if you find it useful.
 
-<a href="https://coff.ee/exposedcat" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="41" width="174"></a>
+## Why this fork
 
-[![](https://img.shields.io/badge/author%20blog%20on-Telegram-informational?style=for-the-badge&logo=telegram&logoColor=26A5E4&color=26A5E4)](https://t.me/ExposedCatDev)
-[![](https://img.shields.io/badge/author-Reddit-informational?style=for-the-badge&logo=reddit&logoColor=FF5700&color=FF5700)](https://www.reddit.com/user/ExposedCatDev)
+The fork tracks a single target: the GNOME release shipped by the latest Ubuntu
+release. That allows it to drop compatibility code for older GNOME versions and
+to build directly on current GNOME Shell features, and to experiment with
+notification behavior that would not fit the upstream project.
 
-</div>
+### Differences from upstream
 
-<br>
+- **Grouped banners** - a new layout that piles banners per app and places the
+  piles horizontally. See [Grouped banners](#grouped-banners)
+- **GNOME 51 and newer only** - code paths for GNOME 46-50 have been removed:
+  - banners always use `MessageList.NotificationMessage`
+  - unredirect is handled by `global.compositor`
+  - media-player covers are clipped with `Clutter.ShaderEffect` only
+  - the GNOME 46/47 media section hooks are gone
+  - TypeScript typings target `@girs/gnome-shell` 51
+- **Same UUID as upstream** (`notification-configurator@exposedcat`) - existing
+  settings carry over, but the fork replaces an upstream installation. Do not
+  install both
+
+### Grouped banners
+
+Select **Visible Notifications → Layout → Grouped by App** in the preferences,
+globally or in a pattern override.
+
+- All banners from one app that have not expired yet form a single pile. The
+  top card is fully visible and up to two cards peek out underneath, styled
+  with the same `second-in-stack` / `lower-in-stack` theme states GNOME uses in
+  the notification center
+- Piles from different apps are laid out side by side. The row is anchored to
+  the configured horizontal position (left, center, right or fill) and grows
+  inward from that edge. **Maximum Visible Apps** limits how many piles are
+  shown at once; further apps wait until a pile leaves
+- **Pile Order** decides which card is on top:
+  - **Newest on Top** - a new notification goes on top of its pile and gets a
+    full timeout
+  - **Oldest on Top** - a new notification goes to the bottom of its pile and
+    the current top card keeps its timer, so notifications are read in the
+    order they arrived
+
+  Critical notifications, including those forced to critical by a timeout of
+  `0`, always stay above normal ones
+- Only the top card's timer runs. When it expires, the next card moves up with
+  a fresh timeout; the pile leaves when its last card expires or is dismissed
+- Hovering a pile fans its cards out and pauses the timer. Each card can then be
+  clicked or closed on its own. When the pointer leaves, the pile collapses and
+  the top card's timer restarts
+- Clicking or closing the top card removes only that card; the next one moves up
+- Monitor, vertical position, margins, colors, hidden bodies and title rows,
+  fullscreen, Do Not Disturb and urgency settings all apply as before. Custom
+  background colors are shaded on lower cards so the pile stays readable
 
 ## Features
 
@@ -27,11 +76,16 @@
   same application within a configurable time threshold
 - **Notification Center Controls** - Disable stacking for matching
   notifications and set how many notifications are kept per source
-- **Visible Notifications** - Set the maximum visible notifications to `1` for
-  standard single-notification behavior or `2` or more to show multiple banners with
-  upward or downward stacking, globally or for matching patterns. Each monitor
-  and position has its own stack; additional banners wait for a free space.
-  Rules sharing a stack use the smallest visible-notification limit
+- **Visible Notifications** - Choose a layout, globally or for matching
+  patterns:
+  - **List** - set the maximum visible notifications to `1` for standard
+    single-notification behavior or `2` or more to show multiple banners with
+    upward or downward stacking. Each monitor and position has its own stack;
+    additional banners wait for a free space. Rules sharing a stack use the
+    smallest visible-notification limit
+  - **Grouped by App** *(fork)* - banners from the same app collapse into one
+    pile that looks like a notification-center group, and the piles of
+    different apps sit side by side. See [Grouped banners](#grouped-banners)
 - **Notification Timeout** - Configure auto-dismiss timing, keep notifications
   visible while idle, or set timeout to `0` to keep notifications until dismissed
 - **Urgency Control** - Force notifications to normal urgency when needed
@@ -62,48 +116,31 @@
 
 ## Installation
 
-### Extension Manager (Recommended)
-
-- Install
-  [Extension Manager](https://flathub.org/apps/com.mattjakeman.ExtensionManager)
-- Search For `Notification Configurator` in `Browse` tab
-- Select the extension and click `Install`
-
-### GNOME Extenssions Website
-
-<a href="https://extensions.gnome.org/extension/8249/notification-configurator/">
-  <!-- Button SVG by Just Perfection developer -->
-  <img src="./assets/download-from-ego.svg" height="80">
-</a>
-
-### Manual Installation
-
-If latest version of the extension is not yet available on the GNOME Extensions
-website, you can install it manually:
+The fork is installed from source.
 
 1. Clone this repository:
    ```bash
-   git clone https://github.com/ExposedCat/gnome-notification-configurator.git
+   git clone https://github.com/PhilipeLouchtch/gnome-notification-configurator.git
    cd gnome-notification-configurator
    ```
 
-2. Install the extension:
+2. Build and install the extension:
    ```bash
    npm run install:local
    ```
 
-   This will build the extension and install it to your local GNOME Shell
+   This builds the extension and installs it to your local GNOME Shell
    extensions directory (`~/.local/share/gnome-shell/extensions/`).
 
-3. Restart GNOME Shell:
-   - Log out and log back in
+3. Log out and log back in.
 
 4. Enable the extension:
    ```bash
    gnome-extensions enable notification-configurator@exposedcat
    ```
 
-   Or use Extensions Manager app to enable "Notification Configurator".
+When upgrading to a newer GNOME release, add its version to `shell-version` in
+`metadata.json` after checking the extension still works.
 
 ## Development
 
@@ -129,33 +166,6 @@ website, you can install it manually:
    - Check terminal output for logs in the nested shell session
    - Access Looking Glass debugger with `Alt+F2` → `lg` for interactive
      debugging
-
-### Static Analysis Before Uploading
-
-Install [Shexli](https://pypi.org/project/shexli/) in a virtual environment using
-Python 3.12 or newer:
-
-```bash
-python3 -m venv venv
-venv/bin/python -m pip install -r requirements-shexli.txt
-```
-
-Build, remove compiled schemas from the package, and analyze the upload ZIP:
-
-```bash
-npm run build
-npm run cleanup
-npm run pack
-npm run check:shexli
-```
-
-CI runs the same scan after packaging and before uploading artifacts or creating
-a release. The check fails on errors and warnings and displays manual review
-findings. It allows Shexli 0.2.1's `EGO-M-004` false positive only when
-`shell-version` includes GNOME 51 and contains exclusively stable versions from
-40 through 51. The exception remains visible in the output; invalid versions,
-versions above 51, and other errors still fail the check. Tree-sitter is pinned to
-0.25.2 because 0.26.0 crashes during analysis.
 
 ## Translations
 
@@ -186,6 +196,6 @@ This project is licensed under the GNU General Public License v3.0 or later
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit pull requests or open
-issues on the
-[GitHub repository](https://github.com/ExposedCat/gnome-shell-notification-cleaner).
+This fork is maintained for personal use. Issues and pull requests for the
+original extension belong in the
+[upstream repository](https://github.com/ExposedCat/gnome-notification-configurator).
