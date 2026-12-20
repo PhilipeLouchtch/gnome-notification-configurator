@@ -508,7 +508,7 @@ export class NotificationStack {
           pile.timeoutSettings = timeoutSettings;
           pile.lifecycle?.refreshTimeout();
         }
-        pile.lifecycle?.setPosition(configuration.display.verticalPosition);
+        this.setPosition(pile, configuration);
         pile.lifecycle?.update();
       }
       if (!allowed || this.tray._notification) return;
@@ -580,12 +580,24 @@ export class NotificationStack {
             : Number.POSITIVE_INFINITY;
         }),
       );
-      if (visible.length >= maximum) {
+      if (
+        visible.length >= maximum ||
+        (stack?.layout === "grouped" && !this.fits(visible, monitor.index))
+      ) {
         blocked.add(key);
         continue;
       }
       this.show(pile, configuration);
     }
+  }
+
+  private fits(visible: Pile[], monitor: number) {
+    const widths = visible.map((pile) => pile.slot?.width ?? 0);
+    const total = widths.reduce((sum, width) => sum + width, 0);
+    return (
+      total + Math.max(0, ...widths) <=
+      Main.layoutManager.getWorkAreaForMonitor(monitor).width
+    );
   }
 
   private getStack(configuration: Configuration): Stack {
@@ -761,7 +773,7 @@ export class NotificationStack {
       this.slotAlignment(stack, configuration),
     );
     pile.lifecycle = lifecycle;
-    lifecycle.setPosition(configuration.display.verticalPosition);
+    this.setPosition(pile, configuration);
     pile.timeoutSettings = this.timeoutSettings(front, configuration);
     actor.connect("notify::allocation", () => {
       if (pile.stack) this.animateReflow(pile.stack);
@@ -788,6 +800,12 @@ export class NotificationStack {
         },
       );
     } else lifecycle.show();
+  }
+
+  private setPosition(pile: Pile, configuration: Configuration) {
+    const position = configuration.display.verticalPosition;
+    pile.lifecycle?.setPosition(position);
+    if (pile.widget) pile.widget.upward = position === "bottom";
   }
 
   private hiding(pile: Pile) {

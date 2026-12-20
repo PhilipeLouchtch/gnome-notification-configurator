@@ -39,7 +39,14 @@ export const NotificationPile = GObject.registerClass(
     private cards: PileCard[] = [];
     private leaving = new Set<PileCard>();
     expanded = false;
+    private _upward = false;
     restacked: (() => void) | null = null;
+
+    set upward(upward: boolean) {
+      if (upward === this._upward) return;
+      this._upward = upward;
+      this.queue_relayout();
+    }
 
     get expansion() {
       return this._expansion;
@@ -125,13 +132,20 @@ export const NotificationPile = GObject.registerClass(
     restack() {
       for (const [index, card] of this.cards.entries()) {
         const message = card.child;
+        const stacked = !this.expanded && index > 0;
         message.remove_style_pseudo_class(SECOND_IN_STACK);
         message.remove_style_pseudo_class(LOWER_IN_STACK);
-        if (!this.expanded && index > 0)
+        if (stacked)
           message.add_style_pseudo_class(
             index === 1 ? SECOND_IN_STACK : LOWER_IN_STACK,
           );
-        Shell.util_set_hidden_from_pick(card, !this.expanded && index > 0);
+        for (const content of message.get_children())
+          content.ease({
+            opacity: stacked ? 0 : 255,
+            duration: this.mapped ? ANIMATION_TIME : 0,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          });
+        Shell.util_set_hidden_from_pick(card, stacked);
       }
       for (const card of this.cards.toReversed())
         this.set_child_above_sibling(card, null);
@@ -191,26 +205,37 @@ export const NotificationPile = GObject.registerClass(
       const bottom = box.y2 - box.y1;
       const expansion = this._expansion;
       const area = new Clutter.ActorBox({ x1: 0, y1: 0, x2: width, y2: 0 });
+      const place = (card: PileCard) =>
+        card.allocate(
+          this._upward
+            ? new Clutter.ActorBox({
+                x1: area.x1,
+                x2: area.x2,
+                y1: bottom - area.y2,
+                y2: bottom - area.y1,
+              })
+            : area,
+        );
       for (const card of this.leaving) {
-        const [minimum] = card.get_preferred_height(width);
-        area.y2 = Math.min(minimum, bottom);
-        card.allocate(area);
+        const [, natural] = card.get_preferred_height(width);
+        area.y2 = Math.min(natural, bottom);
+        place(card);
       }
       let offset = HEIGHT_OFFSET;
       for (const [index, card] of this.cards.entries()) {
-        const [minimum] = card.get_preferred_height(width);
+        const [, natural] = card.get_preferred_height(width);
         if (index === 0) {
-          area.y2 = minimum;
+          area.y2 = natural;
         } else {
           const widthOffset = (1 - expansion) * WIDTH_OFFSET;
           area.x1 += widthOffset;
           area.x2 -= widthOffset;
-          area.y2 += offset + expansion * (minimum + EXPANDED_SPACING - offset);
+          area.y2 += offset + expansion * (natural + EXPANDED_SPACING - offset);
           if (area.y2 > bottom) area.y2 = bottom;
           else offset /= HEIGHT_OFFSET_REDUCTION;
         }
-        area.y1 = area.y2 - minimum;
-        card.allocate(area);
+        area.y1 = area.y2 - natural;
+        place(card);
       }
     }
   },
