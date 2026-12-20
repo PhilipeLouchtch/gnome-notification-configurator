@@ -3,13 +3,16 @@ import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import St from "gi://St";
 import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.js";
-import * as Config from "resource:///org/gnome/shell/misc/config.js";
-import * as Calendar from "resource:///org/gnome/shell/ui/calendar.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageList from "resource:///org/gnome/shell/ui/messageList.js";
 import type { Notification } from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { SettingsManager } from "../utils/settings.js";
-import { applyNotificationTheme, makeColorStyle } from "../utils/themes.js";
+import {
+  applyNotificationTheme,
+  lightness,
+  makeColorStyle,
+  shadeBackground,
+} from "../utils/themes.js";
 import { NotificationMask } from "./notification-mask.js";
 import {
   type NotificationWidgets,
@@ -42,34 +45,12 @@ type Appearance = {
   hidden: boolean;
 };
 
-const SHELL_VERSION = Number.parseInt(Config.PACKAGE_VERSION, 10);
 const STACK_STATES = new Set(["second-in-stack", "lower-in-stack"]);
 
 function extendStyle(original: string | null, overrides: string) {
   return original
     ? `${original.replace(/;\s*$/, "")}; ${overrides}`
     : overrides;
-}
-
-function lightness(channels: number[]) {
-  return (Math.max(...channels) + Math.min(...channels)) / 2;
-}
-
-function shadeBackground(background: number[], adjustment: number) {
-  const channels = background.slice(0, 3);
-  const original = lightness(channels);
-  const adjusted = Math.max(0, Math.min(1, original + adjustment));
-  const range = Math.max(...channels) - Math.min(...channels);
-  const saturation = range === 0 ? 0 : range / (1 - Math.abs(2 * original - 1));
-  const chroma = (1 - Math.abs(2 * adjusted - 1)) * saturation;
-  return [
-    ...channels.map((channel) =>
-      range === 0
-        ? adjusted
-        : adjusted + ((channel - original) * chroma) / range,
-    ),
-    background[3],
-  ];
 }
 
 function blendColor(foreground: number[], background: number[]) {
@@ -105,11 +86,8 @@ export class NotificationCenterManager {
     global.stage as Clutter.Stage,
   );
   private themeSignal: number;
-  private messageConstructor = (
-    (SHELL_VERSION >= 48
-      ? MessageList
-      : Calendar) as unknown as NotificationNamespace
-  ).NotificationMessage;
+  private messageConstructor = (MessageList as unknown as NotificationNamespace)
+    .NotificationMessage;
 
   constructor(
     private settingsManager: SettingsManager,
@@ -219,7 +197,7 @@ export class NotificationCenterManager {
         contentOpacities: new Map(),
         hidden: false,
       });
-      for (const signal of ["notify::allocation", "style-changed"])
+      for (const signal of ["notify::allocation", "style-changed"] as const)
         signals.push(
           actor.connect(signal, () =>
             this.refreshStack(actor.get_parent()?.get_parent() ?? null),

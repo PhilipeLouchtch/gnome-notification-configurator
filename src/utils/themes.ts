@@ -23,6 +23,27 @@ export function makeColorStyle(
   return `${kind}: ${color};`;
 }
 
+export function lightness(channels: number[]) {
+  return (Math.max(...channels) + Math.min(...channels)) / 2;
+}
+
+export function shadeBackground(background: number[], adjustment: number) {
+  const channels = background.slice(0, 3);
+  const original = lightness(channels);
+  const adjusted = Math.max(0, Math.min(1, original + adjustment));
+  const range = Math.max(...channels) - Math.min(...channels);
+  const saturation = range === 0 ? 0 : range / (1 - Math.abs(2 * original - 1));
+  const chroma = (1 - Math.abs(2 * adjusted - 1)) * saturation;
+  return [
+    ...channels.map((channel) =>
+      range === 0
+        ? adjusted
+        : adjusted + ((channel - original) * chroma) / range,
+    ),
+    background[3],
+  ];
+}
+
 export class ThemesManager {
   private themeSignalId?: number;
 

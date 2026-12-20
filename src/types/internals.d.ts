@@ -7,9 +7,11 @@ import {
   Source,
 } from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { FdoNotificationDaemonProto as RuntimeFdoNotificationDaemonProto } from "resource:///org/gnome/shell/ui/notificationDaemon.js";
+import type { LayoutManager } from "@girs/gnome-shell/ui/layout";
 import type { NotificationDaemon as ShellNotificationDaemon } from "@girs/gnome-shell/ui/notificationDaemon";
 import type { Panel } from "@girs/gnome-shell/ui/panel";
 import type { PopupMenu } from "@girs/gnome-shell/ui/popupMenu";
+import type { SessionMode } from "@girs/gnome-shell/ui/sessionMode";
 
 declare module "resource:///org/gnome/shell/extensions/extension.js" {
   export * from "@girs/gnome-shell/extensions/extension";
@@ -59,6 +61,16 @@ declare module "resource:///org/gnome/shell/ui/main.js" {
   };
 
   export const notificationDaemon: NotificationDaemon;
+  export const layoutManager: LayoutManager & {
+    connect(
+      signal: keyof LayoutManager.SignalSignatures,
+      callback: () => void,
+    ): number;
+  };
+  export const sessionMode: SessionMode & {
+    hasNotifications: boolean;
+    connect(signal: "updated", callback: () => void): number;
+  };
   export const windowAttentionHandler: WindowAttentionHandler;
   export const panel: Omit<Panel, "statusArea"> & {
     statusArea: Omit<Panel["statusArea"], "dateMenu"> & {
@@ -146,7 +158,9 @@ declare module "resource:///org/gnome/shell/ui/messageTray.js" {
     _notificationFocusGrabber: { ungrabFocus: () => void };
     _userActiveWhileNotificationShown?: boolean;
     _banner:
-      | import("@girs/gnome-shell/ui/messageList").NotificationMessage
+      | (import("@girs/gnome-shell/ui/messageList").NotificationMessage & {
+          disconnectObject: (owner: object) => void;
+        })
       | null;
     _bannerBin: import("gi://St").default.Widget & {
       ease: (params: Record<string, unknown>) => void;
