@@ -52,6 +52,9 @@ export type {
   VerticalPosition,
 } from "./normalize.js";
 
+export type StackLayout = "list" | "grouped";
+export type PileOrder = "newest" | "oldest";
+
 export type Matcher = {
   title: string;
   body: string;
@@ -63,6 +66,8 @@ export type Configuration = {
   stacking: {
     maximumVisible: number;
     direction: "up" | "down";
+    layout: StackLayout;
+    order: PileOrder;
   };
   notificationCenter: {
     clearOnFocus: boolean;
@@ -213,7 +218,12 @@ export class SettingsManager {
         source: "hide",
         sourceRegex: "",
       },
-      stacking: { maximumVisible: 1, direction: "down" },
+      stacking: {
+        maximumVisible: 1,
+        direction: "down",
+        layout: "list",
+        order: "newest",
+      },
       notificationCenter: {
         followBannerAppearance: true,
         clearOnFocus: false,
@@ -300,7 +310,12 @@ export class SettingsManager {
         windowAttention: false,
       },
       filtering: { enabled: false, action: "hide" },
-      stacking: { maximumVisible: 1, direction: "down" },
+      stacking: {
+        maximumVisible: 1,
+        direction: "down",
+        layout: "list",
+        order: "newest",
+      },
       notificationCenter: {
         clearOnFocus: false,
         disableGrouping: false,
@@ -357,15 +372,19 @@ export class SettingsManager {
   }
 
   get stackingEnabled() {
+    const custom = ({ maximumVisible, layout }: Configuration["stacking"]) =>
+      maximumVisible > 1 || layout === "grouped";
     return (
       (this._globalConfiguration.enabled &&
-        this._globalConfiguration.stacking.maximumVisible > 1) ||
+        custom(this._globalConfiguration.stacking)) ||
       this._patterns.some(
         (pattern) =>
           pattern.enabled &&
-          (pattern.overrides.stacking
-            ? pattern.stacking.maximumVisible
-            : this._globalConfiguration.stacking.maximumVisible) > 1,
+          custom(
+            pattern.overrides.stacking
+              ? pattern.stacking
+              : this._globalConfiguration.stacking,
+          ),
       )
     );
   }
@@ -758,6 +777,8 @@ export class SettingsManager {
               ),
             ),
         direction: candidate.stacking?.direction === "up" ? "up" : "down",
+        layout: candidate.stacking?.layout === "grouped" ? "grouped" : "list",
+        order: candidate.stacking?.order === "oldest" ? "oldest" : "newest",
       },
       notificationCenter: {
         clearOnFocus: normalizeBoolean(

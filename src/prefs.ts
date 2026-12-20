@@ -122,7 +122,7 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
   private patternsList!: Gtk.ListBox;
   private monitors!: MonitorManager;
 
-  fillPreferencesWindow(window: Adw.PreferencesWindow) {
+  async fillPreferencesWindow(window: Adw.PreferencesWindow) {
     this.monitors = new MonitorManager();
     this.settings = this.getSettings();
     migrateRegexSchema(this.settings);
@@ -829,14 +829,21 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
 
     const visibleNotificationsGroup = new Adw.PreferencesGroup({
       title: _("Visible Notifications"),
-      description: _("Control how many notifications appear at the same time"),
+      description: _(
+        "Control how many notifications appear at the same time and how they are arranged",
+      ),
     });
 
+    const layoutRow = new Adw.ComboRow({
+      title: _("Layout"),
+      subtitle: _(
+        "List shows banners one above another; grouped piles each app's banners and places the piles side by side",
+      ),
+      model: Gtk.StringList.new([_("List"), _("Grouped by App")]),
+      selected: config.stacking.layout === "grouped" ? 1 : 0,
+    });
     const maximumVisibleRow = new Adw.SpinRow({
       title: _("Maximum Visible Notifications"),
-      subtitle: _(
-        "1 shows notifications one at a time; additional notifications wait for a free space",
-      ),
       adjustment: new Gtk.Adjustment({
         lower: 1,
         upper: 10,
@@ -853,17 +860,55 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       model: Gtk.StringList.new([_("Downward"), _("Upward")]),
       selected: config.stacking.direction === "up" ? 1 : 0,
     });
+    const orderRow = new Adw.ComboRow({
+      title: _("Pile Order"),
+      subtitle: _(
+        "Show the newest or the oldest notification on top of each pile; when it expires the next one takes its place",
+      ),
+      model: Gtk.StringList.new([_("Newest on Top"), _("Oldest on Top")]),
+      selected: config.stacking.order === "oldest" ? 1 : 0,
+    });
     directionRow.connect("notify::selected", () => {
       config.stacking.direction =
         directionRow.get_selected() === 1 ? "up" : "down";
       onSave();
     });
+    orderRow.connect("notify::selected", () => {
+      config.stacking.order =
+        orderRow.get_selected() === 1 ? "oldest" : "newest";
+      onSave();
+    });
 
     const updateVisibleNotifications = () => {
       const active = !overrides || overrides.stacking;
+      const grouped = config.stacking.layout === "grouped";
+      layoutRow.set_visible(active);
       maximumVisibleRow.set_visible(active);
-      directionRow.set_visible(active && config.stacking.maximumVisible > 1);
+      maximumVisibleRow.set_title(
+        grouped
+          ? _("Maximum Visible Apps")
+          : _("Maximum Visible Notifications"),
+      );
+      maximumVisibleRow.set_subtitle(
+        grouped
+          ? _(
+              "Number of app piles shown side by side; additional apps wait for a free space",
+            )
+          : _(
+              "1 shows notifications one at a time; additional notifications wait for a free space",
+            ),
+      );
+      directionRow.set_visible(
+        active && !grouped && config.stacking.maximumVisible > 1,
+      );
+      orderRow.set_visible(active && grouped);
     };
+    layoutRow.connect("notify::selected", () => {
+      config.stacking.layout =
+        layoutRow.get_selected() === 1 ? "grouped" : "list";
+      onSave();
+      updateVisibleNotifications();
+    });
     maximumVisibleRow.connect("notify::value", () => {
       config.stacking.maximumVisible = maximumVisibleRow.get_value();
       onSave();
@@ -878,8 +923,10 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
         updateVisibleNotifications,
       );
     }
+    visibleNotificationsGroup.add(layoutRow);
     visibleNotificationsGroup.add(maximumVisibleRow);
     visibleNotificationsGroup.add(directionRow);
+    visibleNotificationsGroup.add(orderRow);
     updateVisibleNotifications();
 
     const timeoutGroup = new Adw.PreferencesGroup({

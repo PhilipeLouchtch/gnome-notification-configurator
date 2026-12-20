@@ -1,62 +1,86 @@
 import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
-import Meta from "gi://Meta";
 import Shell from "gi://Shell";
 import St from "gi://St";
 import { InjectionManager } from "resource:///org/gnome/shell/extensions/extension.js";
-import * as Config from "resource:///org/gnome/shell/misc/config.js";
-import * as Calendar from "resource:///org/gnome/shell/ui/calendar.js";
 import * as Layout from "resource:///org/gnome/shell/ui/layout.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageList from "resource:///org/gnome/shell/ui/messageList.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import { MonitorManager } from "../utils/monitors.js";
-import { type Configuration, SettingsManager } from "../utils/settings.js";
-import { applyNotificationTheme, makeColorStyle } from "../utils/themes.js";
-import { BannerLifecycle, type BannerMessage } from "./banner-lifecycle.js";
+import {
+  type Configuration,
+  SettingsManager,
+  type StackLayout,
+} from "../utils/settings.js";
+import { applyNotificationTheme, shadeBackground } from "../utils/themes.js";
+import { BannerLifecycle } from "./banner-lifecycle.js";
 import { getPanelMonitor, resolveNotificationMonitor } from "./monitors.js";
 import { createNotificationSlot } from "./notification-layout.js";
+import {
+  NotificationPile,
+  type PileCard,
+  type PileMessage,
+} from "./notification-pile.js";
 import {
   hideBannerAppTitleRow,
   resolveBannerWidgets,
   setNotificationBodyHidden,
 } from "./notification-widgets.js";
 
-type BannerConstructor = new (
-  notification: MessageTray.Notification,
-) => BannerMessage;
+type BannerMessage = PileMessage & {
+  _header: { expandButton: St.Button };
+  connect_after: (signal: "close", callback: () => void) => number;
+};
 
-type BannerActor = St.Bin & {
+type PileActor = St.Bin & {
   ease: (parameters: {
+    translation_x: number;
     translation_y: number;
     duration: number;
     mode: Clutter.AnimationMode;
   }) => void;
 };
 
+type MessageNamespace = {
+  NotificationMessage: new (
+    notification: MessageTray.Notification,
+  ) => BannerMessage;
+};
+
 type Stack = {
   actor: St.Widget;
   container: St.BoxLayout;
   monitor: number;
+  layout: StackLayout;
   origin: [number, number] | null;
   reflowUntil: number;
 };
 
-type Banner = {
+type Card = {
   notification: MessageTray.Notification;
-  actor: BannerActor | null;
+  pile: Pile;
+  bin: PileCard | null;
+  signals: number[];
+  appearance: string;
+  headerHidden: boolean;
+};
+
+type Pile = {
+  source: MessageTray.Source | null;
+  layout: StackLayout;
+  key: string;
+  cards: Card[];
+  widget: NotificationPile | null;
+  actor: PileActor | null;
   slot: St.Widget | null;
-  message: BannerMessage | null;
   stack: Stack | null;
   lifecycle: BannerLifecycle | null;
   entrance: number;
-  signals: number[];
   removing: boolean;
   appearance: string;
-  background: string;
-  headerHidden: boolean;
   timeoutSettings: string;
-  position: number | null;
+  position: [number, number] | null;
 };
 
 type TraySource = MessageTray.Source & {
@@ -78,7 +102,11 @@ type TraySource = MessageTray.Source & {
   ) => void;
 };
 
-const SHELL_VERSION = Number.parseInt(Config.PACKAGE_VERSION, 10);
+const REFLOW_TIME = 200;
+const STACK_SHADES: Record<string, number> = {
+  "second-in-stack": -0.05,
+  "lower-in-stack": -0.08,
+};
 const DEFAULT_CONFIGURATION = SettingsManager.defaultGlobalConfiguration();
 const HORIZONTAL_ALIGNMENT: Record<
   Configuration["display"]["notificationPosition"],
@@ -102,9 +130,10 @@ const VERTICAL_ALIGNMENT: Record<
 export class NotificationStack {
   private injectionManager = new InjectionManager();
   private monitors = new MonitorManager();
-  private banners = new Map<MessageTray.Notification, Banner>();
+  private cards = new Map<MessageTray.Notification, Card>();
+  private piles = new Set<Pile>();
   private originalStyles = new WeakMap<St.Widget, string | null>();
-  private queue: Banner[] = [];
+  private queue: Pile[] = [];
   private stacks = new Map<string, Stack>();
   private settingsListener: number;
   private monitorListener: number;
@@ -125,13 +154,18 @@ export class NotificationStack {
     this.monitorListener = this.monitors.events.on("changed", () =>
       this.update(),
     );
-    for (const actor of [Main.sessionMode, Main.layoutManager]) {
-      const signal = actor.connect(
-        actor === Main.sessionMode ? "updated" : "monitors-changed",
-        () => this.update(),
-      );
-      this.shellSignals.push({ actor, signal });
-    }
+    this.shellSignals.push(
+      {
+        actor: Main.sessionMode,
+        signal: Main.sessionMode.connect("updated", () => this.update()),
+      },
+      {
+        actor: Main.layoutManager,
+        signal: Main.layoutManager.connect("monitors-changed", () =>
+          this.update(),
+        ),
+      },
+    );
     for (const actor of [Main.overview, Main.xdndHandler]) {
       const prefix = actor === Main.overview ? "window-" : "";
       for (const event of ["begin", "end", ...(prefix ? ["cancelled"] : [])]) {
@@ -177,7 +211,7 @@ export class NotificationStack {
         function (this: MessageTray.MessageTrayProto, source, notification) {
           if (
             manager.settingsManager.stackingEnabled ||
-            manager.banners.size > 0
+            manager.cards.size > 0
           ) {
             manager.request(notification);
           } else {
@@ -190,8 +224,8 @@ export class NotificationStack {
       "_onNotificationRemoved",
       (original) =>
         function (this: MessageTray.MessageTrayProto, source, notification) {
-          const banner = manager.banners.get(notification);
-          if (banner) manager.remove(banner, false);
+          const card = manager.cards.get(notification);
+          if (card) manager.removeCard(card, false);
           original.call(this, source, notification);
         },
     );
@@ -213,9 +247,12 @@ export class NotificationStack {
           const processing = manager.processing;
           manager.processing = true;
           try {
-            for (const banner of [...manager.banners.values()]) {
-              if (banner.notification.source === source)
-                manager.remove(banner, false, true);
+            for (const pile of [...manager.piles]) {
+              if (pile.source === source) manager.removePile(pile, false, true);
+            }
+            for (const card of [...manager.cards.values()]) {
+              if (card.notification.source === source)
+                manager.removeCard(card, false, true);
             }
             original.call(this, source);
           } finally {
@@ -262,56 +299,143 @@ export class NotificationStack {
         };
   }
 
+  private bannersAllowed(notification: MessageTray.Notification) {
+    return (
+      !!notification.source?.policy.enable &&
+      (notification.source.policy.showBanners ||
+        notification.urgency === MessageTray.Urgency.CRITICAL)
+    );
+  }
+
   private request(notification: MessageTray.Notification) {
     if (notification.acknowledged) return;
-    const existing = this.banners.get(notification);
+    const existing = this.cards.get(notification);
     if (existing) {
-      notification.acknowledged = existing.actor !== null;
-      if (existing.lifecycle) {
-        existing.removing = false;
-        existing.lifecycle.show();
-      }
+      this.refreshCard(existing);
       return;
     }
     if (
-      !notification.source?.policy.enable ||
       notification.urgency === MessageTray.Urgency.LOW ||
-      (!notification.source?.policy.showBanners &&
-        notification.urgency !== MessageTray.Urgency.CRITICAL)
+      !this.bannersAllowed(notification)
     )
       return;
-    const banner: Banner = {
+    const configuration = this.configuration(notification);
+    const layout = configuration.stacking.layout;
+    const key = this.stackKey(configuration);
+    const pile =
+      (layout === "grouped" &&
+        [...this.piles].find(
+          (candidate) =>
+            candidate.layout === "grouped" &&
+            !candidate.removing &&
+            candidate.source === notification.source &&
+            candidate.key === key,
+        )) ||
+      this.createPile(notification.source, layout, key);
+    const card: Card = {
       notification,
-      actor: null,
-      slot: null,
-      message: null,
-      stack: null,
-      lifecycle: null,
-      entrance: 0,
+      pile,
+      bin: null,
       signals: [],
-      removing: false,
       appearance: "",
-      background: "",
       headerHidden: false,
-      timeoutSettings: "",
-      position: null,
     };
-    this.banners.set(notification, banner);
-    banner.signals.push(
-      notification.connect("destroy", () => this.remove(banner, false)),
-      notification.connect("activated", () => this.remove(banner, true)),
+    this.cards.set(notification, card);
+    card.signals.push(
+      notification.connect("destroy", () => this.removeCard(card, false)),
+      notification.connect("activated", () => this.removeCard(card, true)),
       notification.connect("notify::acknowledged", () => {
-        if (!banner.actor && notification.acknowledged)
-          this.remove(banner, false);
+        if (notification.acknowledged && !this.isFront(card))
+          this.removeCard(card, false);
       }),
     );
     for (const property of ["title", "body"]) {
-      banner.signals.push(
+      card.signals.push(
         notification.connect_after(`notify::${property}`, () => this.update()),
       );
     }
-    this.queue.push(banner);
+    this.insertCard(card, configuration);
     this.update();
+  }
+
+  private createPile(
+    source: MessageTray.Source | null,
+    layout: StackLayout,
+    key: string,
+  ) {
+    const pile: Pile = {
+      source,
+      layout,
+      key,
+      cards: [],
+      widget: null,
+      actor: null,
+      slot: null,
+      stack: null,
+      lifecycle: null,
+      entrance: 0,
+      removing: false,
+      appearance: "",
+      timeoutSettings: "",
+      position: null,
+    };
+    this.piles.add(pile);
+    this.queue.push(pile);
+    return pile;
+  }
+
+  private insertionIndex(card: Card, configuration: Configuration) {
+    const cards = card.pile.cards;
+    const critical = cards.filter(
+      ({ notification }) =>
+        notification.urgency === MessageTray.Urgency.CRITICAL,
+    ).length;
+    const newest = configuration.stacking.order === "newest";
+    if (card.notification.urgency === MessageTray.Urgency.CRITICAL)
+      return newest ? 0 : critical;
+    return newest ? critical : cards.length;
+  }
+
+  private insertCard(card: Card, configuration: Configuration) {
+    const pile = card.pile;
+    const index = this.insertionIndex(card, configuration);
+    pile.cards.splice(index, 0, card);
+    if (!pile.widget) return;
+    pile.widget.addCard(this.createBin(card), index);
+    card.notification.playSound();
+    if (index === 0) pile.lifecycle?.promote(card.notification);
+  }
+
+  private refreshCard(card: Card) {
+    const pile = card.pile;
+    if (!pile.widget || !pile.lifecycle) {
+      card.notification.acknowledged = false;
+      return;
+    }
+    if (this.isFront(card)) {
+      card.notification.acknowledged = true;
+      pile.removing = false;
+      pile.lifecycle.show();
+      return;
+    }
+    const configuration = this.configuration(card.notification);
+    if (configuration.stacking.order !== "newest") return;
+    const index = pile.cards.indexOf(card);
+    if (index < 0) return;
+    pile.cards.splice(index, 1);
+    if (card.bin) pile.widget.removeCard(card.bin, false);
+    card.bin = null;
+    card.appearance = "";
+    card.headerHidden = false;
+    this.insertCard(card, configuration);
+    this.update();
+  }
+
+  private isFront(card: Card) {
+    return (
+      !!card.pile.lifecycle &&
+      card.pile.lifecycle.notification === card.notification
+    );
   }
 
   private adoptQueue() {
@@ -350,6 +474,14 @@ export class NotificationStack {
     return `${monitor?.index}:${configuration.display.notificationPosition}:${configuration.display.verticalPosition}`;
   }
 
+  private stackId(configuration: Configuration) {
+    return `${this.stackKey(configuration)}:${configuration.stacking.layout}`;
+  }
+
+  private front(pile: Pile) {
+    return pile.cards[0]?.notification ?? null;
+  }
+
   private update() {
     if (this.processing) return;
     this.adoptQueue();
@@ -360,103 +492,121 @@ export class NotificationStack {
         !this.tray._bannerBlocked &&
         !!Main.layoutManager.primaryMonitor;
       for (const stack of this.stacks.values()) stack.actor.visible = allowed;
-      for (const banner of [...this.banners.values()]) {
-        if (!banner.actor || banner.removing) continue;
+      for (const pile of [...this.piles]) {
+        const front = this.front(pile);
+        if (!pile.actor || pile.removing || !front) continue;
         if (!allowed) {
-          this.remove(banner, false, true);
+          this.removePile(pile, false, true);
           continue;
         }
-        const configuration = this.configuration(banner.notification);
+        const configuration = this.configuration(front);
         const stack = this.getStack(configuration);
-        if (banner.stack !== stack) this.place(banner, stack, configuration);
-        this.applyAppearance(banner, configuration);
-        const timeoutSettings = this.timeoutSettings(banner, configuration);
-        if (banner.timeoutSettings !== timeoutSettings) {
-          banner.timeoutSettings = timeoutSettings;
-          banner.lifecycle?.refreshTimeout();
+        if (pile.stack !== stack) this.place(pile, stack, configuration);
+        this.applyAppearance(pile, configuration);
+        const timeoutSettings = this.timeoutSettings(front, configuration);
+        if (pile.timeoutSettings !== timeoutSettings) {
+          pile.timeoutSettings = timeoutSettings;
+          pile.lifecycle?.refreshTimeout();
         }
-        banner.lifecycle?.setPosition(configuration.display.verticalPosition);
-        banner.lifecycle?.update();
+        pile.lifecycle?.setPosition(configuration.display.verticalPosition);
+        pile.lifecycle?.update();
       }
       if (!allowed || this.tray._notification) return;
-      this.queue.sort(
-        (first, second) =>
-          second.notification.urgency - first.notification.urgency,
-      );
-      const blocked = new Set<string>();
-      for (const banner of [...this.queue]) {
-        if (
-          !banner.notification.source?.policy.enable ||
-          (!banner.notification.source.policy.showBanners &&
-            banner.notification.urgency !== MessageTray.Urgency.CRITICAL)
-        ) {
-          this.remove(banner, false, true);
-          continue;
-        }
-        const configuration = this.configuration(banner.notification);
-        const key = this.stackKey(configuration);
-        if (blocked.has(key)) continue;
-        const monitor = this.monitor(configuration);
-        if (
-          !monitor ||
-          (this.monitors.loading && configuration.display.monitor.connector)
-        )
-          continue;
-        const critical =
-          banner.notification.urgency === MessageTray.Urgency.CRITICAL;
-        if (
-          (this.tray._busy ||
-            (!configuration.display.enableFullscreen &&
-              monitor.inFullscreen)) &&
-          !critical &&
-          !banner.notification.forFeedback
-        )
-          continue;
-        const visible = [...this.banners.values()].filter(
-          (candidate) =>
-            candidate.actor && candidate.stack === this.stacks.get(key),
-        );
-        if (visible.some((candidate) => candidate.removing)) {
-          blocked.add(key);
-          continue;
-        }
-        const maximum = Math.min(
-          configuration.stacking.maximumVisible,
-          ...visible.map(
-            (candidate) =>
-              this.configuration(candidate.notification).stacking
-                .maximumVisible,
-          ),
-        );
-        if (visible.length >= maximum) {
-          blocked.add(key);
-          continue;
-        }
-        this.show(banner, configuration);
-      }
+      this.processQueue();
     } finally {
       this.processing = false;
     }
   }
 
+  private urgency(pile: Pile) {
+    return Math.max(
+      ...pile.cards.map((card) => card.notification.urgency),
+      MessageTray.Urgency.LOW,
+    );
+  }
+
+  private processQueue() {
+    this.queue.sort(
+      (first, second) => this.urgency(second) - this.urgency(first),
+    );
+    const blocked = new Set<string>();
+    for (const pile of [...this.queue]) {
+      for (const card of [...pile.cards]) {
+        if (!this.bannersAllowed(card.notification))
+          this.removeCard(card, false, true);
+      }
+      const front = this.front(pile);
+      if (!front) continue;
+      const configuration = this.configuration(front);
+      const key = this.stackKey(configuration);
+      if (blocked.has(key)) continue;
+      const monitor = this.monitor(configuration);
+      if (
+        !monitor ||
+        (this.monitors.loading && configuration.display.monitor.connector)
+      )
+        continue;
+      const exempt = pile.cards.some(
+        ({ notification }) =>
+          notification.urgency === MessageTray.Urgency.CRITICAL ||
+          notification.forFeedback,
+      );
+      if (
+        (this.tray._busy ||
+          (!configuration.display.enableFullscreen && monitor.inFullscreen)) &&
+        !exempt
+      )
+        continue;
+      const stack = this.stacks.get(this.stackId(configuration));
+      const occupied = [...this.stacks.entries()].some(
+        ([id, candidate]) =>
+          candidate !== stack &&
+          id.startsWith(`${key}:`) &&
+          candidate.container.get_n_children() > 0,
+      );
+      const visible = [...this.piles].filter(
+        (candidate) => candidate.actor && candidate.stack === stack,
+      );
+      if (occupied || visible.some((candidate) => candidate.removing)) {
+        blocked.add(key);
+        continue;
+      }
+      const maximum = Math.min(
+        configuration.stacking.maximumVisible,
+        ...visible.map((candidate) => {
+          const candidateFront = this.front(candidate);
+          return candidateFront
+            ? this.configuration(candidateFront).stacking.maximumVisible
+            : Number.POSITIVE_INFINITY;
+        }),
+      );
+      if (visible.length >= maximum) {
+        blocked.add(key);
+        continue;
+      }
+      this.show(pile, configuration);
+    }
+  }
+
   private getStack(configuration: Configuration): Stack {
-    const key = this.stackKey(configuration);
-    const existing = this.stacks.get(key);
+    const id = this.stackId(configuration);
+    const existing = this.stacks.get(id);
     if (existing) return existing;
+    const layout = configuration.stacking.layout;
     const actor = new St.Widget({
       layout_manager: new Clutter.BinLayout(),
       reactive: false,
       clip_to_allocation: true,
     });
-    const constraint = new Layout.MonitorConstraint({
-      index: this.monitor(configuration)?.index ?? -1,
-      workArea: true,
-    });
-    actor.add_constraint(constraint);
+    const monitor = this.monitor(configuration)?.index ?? -1;
+    actor.add_constraint(
+      new Layout.MonitorConstraint({ index: monitor, workArea: true }),
+    );
     const container = new St.BoxLayout({
-      ...(SHELL_VERSION >= 48
-        ? { orientation: Clutter.Orientation.VERTICAL }
-        : { vertical: true }),
+      orientation:
+        layout === "grouped"
+          ? Clutter.Orientation.HORIZONTAL
+          : Clutter.Orientation.VERTICAL,
       x_expand: true,
       y_expand: true,
       x_align: HORIZONTAL_ALIGNMENT[configuration.display.notificationPosition],
@@ -465,26 +615,24 @@ export class NotificationStack {
       reactive: false,
     });
     actor.add_child(container);
-    Main.layoutManager.addChrome(
-      actor,
-      SHELL_VERSION < 50 ? { affectsInputRegion: false } : {},
-    );
+    Main.layoutManager.addChrome(actor);
     const stack: Stack = {
       actor,
       container,
-      monitor: this.monitor(configuration)?.index ?? 0,
+      monitor: Math.max(0, monitor),
+      layout,
       origin: null,
       reflowUntil: 0,
     };
-    this.stacks.set(key, stack);
+    this.stacks.set(id, stack);
     actor.connect("notify::allocation", () => {
       const allocation = actor.get_allocation_box();
       if (
         stack.origin &&
         (stack.origin[0] !== allocation.x1 || stack.origin[1] !== allocation.y1)
       ) {
-        for (const banner of this.banners.values()) {
-          if (banner.stack === stack) banner.slot?.queue_relayout();
+        for (const pile of this.piles) {
+          if (pile.stack === stack) pile.slot?.queue_relayout();
         }
       }
       stack.origin = [allocation.x1, allocation.y1];
@@ -495,29 +643,39 @@ export class NotificationStack {
   }
 
   private animateReflow(stack: Stack) {
-    for (const banner of this.banners.values()) {
-      const actor = banner.actor;
-      if (!actor || banner.stack !== stack || !banner.slot?.get_parent())
-        continue;
-      this.clipBanner(banner);
-      const position =
-        banner.slot.get_transformed_position()[1] +
-        actor.get_theme_node().get_margin(St.Side.TOP);
-      if (!Number.isFinite(position)) continue;
-      const previous = banner.position;
-      banner.position = position;
-      if (previous === null || Math.abs(previous - position) < 1) continue;
-      actor.translation_y += previous - position;
+    for (const pile of this.piles) {
+      const actor = pile.actor;
+      if (!actor || pile.stack !== stack || !pile.slot?.get_parent()) continue;
+      this.clipPile(pile);
+      const node = actor.get_theme_node();
+      const [slotHorizontal, slotVertical] =
+        pile.slot.get_transformed_position();
+      const position: [number, number] = [
+        slotHorizontal + node.get_margin(St.Side.LEFT),
+        slotVertical + node.get_margin(St.Side.TOP),
+      ];
+      if (!position.every(Number.isFinite)) continue;
+      const previous = pile.position;
+      pile.position = position;
+      if (!previous) continue;
+      const [horizontal, vertical] = [
+        previous[0] - position[0],
+        previous[1] - position[1],
+      ];
+      if (Math.abs(horizontal) < 1 && Math.abs(vertical) < 1) continue;
+      actor.translation_x += horizontal;
+      actor.translation_y += vertical;
       actor.ease({
+        translation_x: 0,
         translation_y: 0,
-        duration: 200,
+        duration: REFLOW_TIME,
         mode: Clutter.AnimationMode.EASE_OUT_QUAD,
       });
     }
   }
 
-  private clipBanner(banner: Banner) {
-    const { actor, stack, slot } = banner;
+  private clipPile(pile: Pile) {
+    const { actor, stack, slot } = pile;
     if (!actor?.get_parent() || !stack || !slot?.get_parent()) return;
     const area = Main.layoutManager.getWorkAreaForMonitor(stack.monitor);
     const [slotHorizontal, slotVertical] = slot.get_transformed_position();
@@ -526,7 +684,7 @@ export class NotificationStack {
       slotHorizontal + node.get_margin(St.Side.LEFT) + actor.translation_x;
     const vertical =
       slotVertical + node.get_margin(St.Side.TOP) + actor.translation_y;
-    const alignment = banner.lifecycle?.actor.y_align;
+    const alignment = pile.lifecycle?.actor.y_align;
     const top = Math.max(
       area.y - vertical,
       alignment === Clutter.ActorAlign.START ||
@@ -542,70 +700,89 @@ export class NotificationStack {
     );
   }
 
-  private place(banner: Banner, stack: Stack, configuration: Configuration) {
-    if (!banner.slot) return;
-    const previous = banner.stack;
-    banner.position = null;
-    banner.slot.get_parent()?.remove_child(banner.slot);
+  private slotAlignment(stack: Stack, configuration: Configuration) {
+    return stack.layout === "grouped"
+      ? {
+          x_expand: configuration.display.notificationPosition === "fill",
+          y_align: VERTICAL_ALIGNMENT[configuration.display.verticalPosition],
+        }
+      : { x_expand: true, y_align: Clutter.ActorAlign.FILL };
+  }
+
+  private place(pile: Pile, stack: Stack, configuration: Configuration) {
+    if (!pile.slot) return;
+    const previous = pile.stack;
+    pile.position = null;
+    pile.slot.get_parent()?.remove_child(pile.slot);
+    const alignment = this.slotAlignment(stack, configuration);
+    pile.slot.x_expand = alignment.x_expand;
+    pile.slot.y_align = alignment.y_align;
+    const first =
+      stack.layout === "grouped"
+        ? configuration.display.notificationPosition === "right"
+        : configuration.stacking.direction === "up";
     if (
       stack.container.get_n_children() &&
-      (configuration.stacking.direction === "up" ||
+      (first ||
+        stack.layout === "grouped" ||
         configuration.display.verticalPosition === "bottom" ||
         configuration.display.verticalPosition === "center")
     ) {
-      stack.reflowUntil = GLib.get_monotonic_time() + 200000;
+      stack.reflowUntil = GLib.get_monotonic_time() + REFLOW_TIME * 1000;
     }
-    stack.container.insert_child_at_index(
-      banner.slot,
-      configuration.stacking.direction === "up" ? 0 : -1,
-    );
-    banner.stack = stack;
+    stack.container.insert_child_at_index(pile.slot, first ? 0 : -1);
+    pile.stack = stack;
     if (previous && previous !== stack) this.releaseStack(previous);
   }
 
-  private show(banner: Banner, configuration: Configuration) {
-    const message = this.createMessage(banner);
+  private show(pile: Pile, configuration: Configuration) {
+    const front = this.front(pile);
+    if (!front) return;
+    const widget = new NotificationPile({ x_expand: true });
+    pile.widget = widget;
+    for (const [index, card] of pile.cards.entries())
+      widget.addCard(this.createBin(card), index);
+    widget.restacked = () => this.applyCardAppearances(pile);
     const lifecycle = new BannerLifecycle(
       this.settingsManager,
-      banner.notification,
-      message,
-      () => this.remove(banner, false),
-      () => {
-        banner.removing = true;
-      },
+      front,
+      widget,
+      () => this.removePile(pile, false),
+      () => this.hiding(pile),
     );
     const actor = new St.Bin({
       child: lifecycle.actor,
       reactive: false,
-    }) as BannerActor;
-    banner.actor = actor;
-    banner.slot = createNotificationSlot(actor);
-    banner.message = message;
-    banner.lifecycle = lifecycle;
-    lifecycle.setPosition(configuration.display.verticalPosition);
-    banner.timeoutSettings = this.timeoutSettings(banner, configuration);
-    actor.connect("notify::allocation", () => {
-      if (banner.stack) this.animateReflow(banner.stack);
-    });
-    actor.connect("notify::translation-y", () => this.clipBanner(banner));
-    this.queue = this.queue.filter((queued) => queued !== banner);
-    this.place(banner, this.getStack(configuration), configuration);
-    this.applyAppearance(banner, configuration);
-    Main.layoutManager.addChrome(
+    }) as PileActor;
+    const stack = this.getStack(configuration);
+    pile.actor = actor;
+    pile.slot = createNotificationSlot(
       actor,
-      SHELL_VERSION < 50 ? { affectsInputRegion: true } : {},
+      this.slotAlignment(stack, configuration),
     );
+    pile.lifecycle = lifecycle;
+    lifecycle.setPosition(configuration.display.verticalPosition);
+    pile.timeoutSettings = this.timeoutSettings(front, configuration);
+    actor.connect("notify::allocation", () => {
+      if (pile.stack) this.animateReflow(pile.stack);
+    });
+    actor.connect("notify::translation-x", () => this.clipPile(pile));
+    actor.connect("notify::translation-y", () => this.clipPile(pile));
+    this.queue = this.queue.filter((queued) => queued !== pile);
+    this.place(pile, stack, configuration);
+    this.applyAppearance(pile, configuration);
+    Main.layoutManager.addChrome(actor);
     this.setUnredirect(true);
     const delay = Math.max(
       0,
-      ((banner.stack?.reflowUntil ?? 0) - GLib.get_monotonic_time()) / 1000,
+      ((pile.stack?.reflowUntil ?? 0) - GLib.get_monotonic_time()) / 1000,
     );
     if (delay > 0) {
-      banner.entrance = GLib.timeout_add(
+      pile.entrance = GLib.timeout_add(
         GLib.PRIORITY_DEFAULT,
         Math.ceil(delay),
         () => {
-          banner.entrance = 0;
+          pile.entrance = 0;
           lifecycle.show();
           return GLib.SOURCE_REMOVE;
         },
@@ -613,59 +790,120 @@ export class NotificationStack {
     } else lifecycle.show();
   }
 
-  private createMessage(banner: Banner) {
-    const namespace = (SHELL_VERSION >= 48
-      ? MessageList
-      : Calendar) as unknown as { NotificationMessage: BannerConstructor };
-    const message = new namespace.NotificationMessage(banner.notification);
+  private hiding(pile: Pile) {
+    if (pile.removing) return true;
+    if (pile.layout === "grouped" && pile.widget) {
+      if (pile.widget.expanded) {
+        pile.widget.collapse();
+        pile.lifecycle?.refreshTimeout();
+        return false;
+      }
+      const front = pile.cards[0];
+      if (front && pile.cards.length > 1) {
+        this.removeCard(front, true);
+        return false;
+      }
+    }
+    pile.removing = true;
+    return true;
+  }
+
+  private createMessage(card: Card) {
+    const message = new (
+      MessageList as unknown as MessageNamespace
+    ).NotificationMessage(card.notification);
     message.can_focus = false;
     message.add_style_class_name("notification-banner");
     message._header.expandButton.hide();
-    message.connect_after("close", () => this.remove(banner, true));
+    message.connect_after("close", () => this.removeCard(card, true));
     return message;
   }
 
-  private applyAppearance(banner: Banner, configuration: Configuration) {
-    if (!banner.actor || !banner.message) return;
+  private createBin(card: Card) {
+    const bin = new St.Bin({
+      child: this.createMessage(card),
+      x_expand: true,
+    }) as PileCard;
+    card.bin = bin;
+    return bin;
+  }
+
+  private applyAppearance(pile: Pile, configuration: Configuration) {
+    const actor = pile.actor;
+    if (!actor) return;
+    const margins = JSON.stringify([
+      configuration.enabled,
+      configuration.margins,
+    ]);
+    if (pile.appearance !== margins) {
+      pile.appearance = margins;
+      if (!this.originalStyles.has(actor))
+        this.originalStyles.set(actor, actor.get_style());
+      const original = this.originalStyles.get(actor) ?? null;
+      const { enabled, top, bottom, left, right } = configuration.margins;
+      const style = `margin-top: ${top}px; margin-bottom: ${bottom}px; margin-left: ${left}px; margin-right: ${right}px;`;
+      actor.set_style(
+        configuration.enabled && enabled
+          ? original
+            ? `${original.replace(/;\s*$/, "")}; ${style}`
+            : style
+          : original,
+      );
+    }
+    this.applyCardAppearances(pile);
+  }
+
+  private applyCardAppearances(pile: Pile) {
+    for (const card of pile.cards) this.applyCardAppearance(card);
+    pile.slot?.queue_relayout();
+  }
+
+  private applyCardAppearance(card: Card) {
+    const bin = card.bin;
+    if (!bin) return;
+    const { notification } = card;
+    const configuration = this.configuration(notification);
     setNotificationBodyHidden(
-      resolveBannerWidgets(banner.message),
+      resolveBannerWidgets(bin.child),
       configuration.enabled && configuration.content.hideBody,
     );
     const hidden =
       configuration.enabled &&
       this.settingsManager.shouldHideAppTitleRowFor(
-        banner.notification.source?.title ?? "",
-        banner.notification.title ?? "",
-        banner.notification.body ?? "",
+        notification.source?.title ?? "",
+        notification.title ?? "",
+        notification.body ?? "",
       );
+    const shade =
+      Object.entries(STACK_SHADES).find(([state]) =>
+        bin.child.has_style_pseudo_class(state),
+      )?.[1] ?? 0;
     const appearance = JSON.stringify([
       configuration.enabled,
       configuration.colors,
-      configuration.margins,
       hidden,
+      shade,
     ]);
-    if (banner.appearance === appearance) return;
-    banner.appearance = appearance;
-    if (banner.headerHidden && !hidden) {
-      const expanded = banner.message.expanded;
-      banner.message = this.createMessage(banner);
-      banner.lifecycle?.replaceMessage(banner.message);
-      banner.background = "";
-      Main.layoutManager.removeChrome(banner.actor);
-      Main.layoutManager.addChrome(
-        banner.actor,
-        SHELL_VERSION < 50 ? { affectsInputRegion: true } : {},
-      );
-      if (expanded) banner.message.expand(false);
-      banner.headerHidden = false;
+    if (card.appearance === appearance) return;
+    card.appearance = appearance;
+    if (card.headerHidden && !hidden) {
+      const previous = bin.child;
+      const message = this.createMessage(card);
+      for (const state of Object.keys(STACK_SHADES)) {
+        if (previous.has_style_pseudo_class(state))
+          message.add_style_pseudo_class(state);
+      }
+      if (previous.expanded) message.expand(false);
+      bin.set_child(message);
+      previous.destroy();
+      card.headerHidden = false;
       setNotificationBodyHidden(
-        resolveBannerWidgets(banner.message),
+        resolveBannerWidgets(message),
         configuration.enabled && configuration.content.hideBody,
       );
     }
-    const widgets = resolveBannerWidgets(banner.message);
+    const widgets = resolveBannerWidgets(bin.child);
     for (const widget of [
-      banner.actor,
       widgets.container,
       widgets.source,
       widgets.time,
@@ -680,76 +918,101 @@ export class NotificationStack {
         if (widget.get_style() !== original) widget.set_style(original);
       }
     }
-    const margins = configuration.margins;
-    if (configuration.enabled && margins.enabled) {
-      const original = this.originalStyles.get(banner.actor);
-      const style = `margin-top: ${margins.top}px; margin-bottom: ${margins.bottom}px; margin-left: ${margins.left}px; margin-right: ${margins.right}px;`;
-      banner.actor.set_style(
-        original ? `${original.replace(/;\s*$/, "")}; ${style}` : style,
-      );
-    }
-    banner.background = "";
     if (configuration.colors.enabled) {
-      applyNotificationTheme(widgets, configuration.colors.theme);
-      banner.background = makeColorStyle(
-        configuration.colors.theme.backgroundColor,
-        "background",
-      );
+      applyNotificationTheme(widgets, {
+        ...configuration.colors.theme,
+        backgroundColor: shadeBackground(
+          configuration.colors.theme.backgroundColor,
+          shade,
+        ),
+      });
     }
-    if (hidden && !banner.headerHidden)
-      banner.headerHidden = hideBannerAppTitleRow(banner.lifecycle?.actor);
-    banner.slot?.queue_relayout();
+    if (hidden && !card.headerHidden)
+      card.headerHidden = hideBannerAppTitleRow(bin);
   }
 
-  private timeoutSettings(banner: Banner, configuration: Configuration) {
-    return JSON.stringify([configuration.timeout, banner.notification.urgency]);
+  private timeoutSettings(
+    notification: MessageTray.Notification,
+    configuration: Configuration,
+  ) {
+    return JSON.stringify([configuration.timeout, notification.urgency]);
   }
 
-  private remove(banner: Banner, animate: boolean, preserve = false) {
-    if (!this.banners.has(banner.notification)) return;
-    if (banner.removing && animate) return;
-    if (animate && banner.lifecycle && !banner.entrance) {
-      banner.lifecycle.hide(true);
+  private removeCard(card: Card, animate: boolean, preserve = false) {
+    if (!this.cards.has(card.notification)) return;
+    const pile = card.pile;
+    if (pile.cards.length === 1 && pile.cards[0] === card && pile.widget) {
+      this.removePile(pile, animate, preserve);
       return;
     }
-    this.banners.delete(banner.notification);
-    this.queue = this.queue.filter((queued) => queued !== banner);
-    if (banner.stack && banner.stack.container.get_n_children() > 1) {
-      banner.stack.reflowUntil = GLib.get_monotonic_time() + 200000;
-    }
-    this.destroyBanner(banner);
-    if (banner.stack) this.releaseStack(banner.stack);
+    const front = this.isFront(card);
+    this.releaseCard(card, preserve);
+    pile.cards = pile.cards.filter((candidate) => candidate !== card);
+    if (card.bin) pile.widget?.removeCard(card.bin, animate);
+    card.bin = null;
+    const next = this.front(pile);
+    if (front && next) pile.lifecycle?.promote(next);
+    if (!pile.cards.length) this.removePile(pile, false, preserve);
+    this.update();
+  }
+
+  private releaseCard(card: Card, preserve: boolean) {
+    this.cards.delete(card.notification);
+    for (const signal of card.signals) card.notification.disconnect(signal);
+    card.signals = [];
     if (
       !preserve &&
-      banner.actor &&
-      banner.notification.isTransient &&
-      banner.notification.source?.notifications.includes(banner.notification)
+      card.bin &&
+      card.notification.isTransient &&
+      card.notification.source?.notifications.includes(card.notification)
     ) {
-      banner.notification.destroy(
+      card.notification.destroy(
         MessageTray.NotificationDestroyedReason.EXPIRED,
       );
     }
+  }
+
+  private removePile(pile: Pile, animate: boolean, preserve = false) {
+    if (!this.piles.has(pile)) return;
+    if (animate && pile.lifecycle && !pile.entrance) {
+      if (pile.removing) return;
+      pile.removing = true;
+      pile.lifecycle.hide(true);
+      return;
+    }
+    this.piles.delete(pile);
+    this.queue = this.queue.filter((queued) => queued !== pile);
+    if (pile.stack && pile.stack.container.get_n_children() > 1) {
+      pile.stack.reflowUntil = GLib.get_monotonic_time() + REFLOW_TIME * 1000;
+    }
+    const cards = pile.cards;
+    pile.cards = [];
+    for (const card of cards) {
+      if (this.cards.get(card.notification) === card)
+        this.releaseCard(card, preserve);
+    }
+    this.destroyPile(pile);
+    if (pile.stack) this.releaseStack(pile.stack);
     this.update();
-    if (![...this.banners.values()].some((remaining) => remaining.actor))
+    if (![...this.piles].some((remaining) => remaining.actor))
       this.setUnredirect(false);
   }
 
-  private destroyBanner(banner: Banner) {
-    if (banner.entrance) GLib.source_remove(banner.entrance);
-    banner.entrance = 0;
-    for (const signal of banner.signals) banner.notification.disconnect(signal);
-    banner.signals = [];
-    banner.lifecycle?.dispose();
-    banner.slot?.destroy();
-    if (banner.actor) Main.layoutManager.removeChrome(banner.actor);
-    banner.actor?.destroy();
+  private destroyPile(pile: Pile) {
+    if (pile.entrance) GLib.source_remove(pile.entrance);
+    pile.entrance = 0;
+    if (pile.widget) pile.widget.restacked = null;
+    pile.lifecycle?.dispose();
+    pile.slot?.destroy();
+    if (pile.actor) Main.layoutManager.removeChrome(pile.actor);
+    pile.actor?.destroy();
   }
 
   private releaseStack(stack: Stack) {
     if (stack.container.get_n_children()) return;
-    for (const [key, candidate] of this.stacks) {
+    for (const [id, candidate] of this.stacks) {
       if (candidate !== stack) continue;
-      this.stacks.delete(key);
+      this.stacks.delete(id);
       Main.layoutManager.removeChrome(stack.actor);
       stack.actor.destroy();
       break;
@@ -757,27 +1020,16 @@ export class NotificationStack {
   }
 
   private setDragging(dragging: boolean) {
-    for (const banner of this.banners.values()) {
-      if (banner.actor) Shell.util_set_hidden_from_pick(banner.actor, dragging);
+    for (const pile of this.piles) {
+      if (pile.actor) Shell.util_set_hidden_from_pick(pile.actor, dragging);
     }
   }
 
   private setUnredirect(disabled: boolean) {
     if (this.unredirectDisabled === disabled) return;
     this.unredirectDisabled = disabled;
-    if (SHELL_VERSION >= 48) {
-      const compositor = (
-        global as unknown as {
-          compositor: {
-            disable_unredirect: () => void;
-            enable_unredirect: () => void;
-          };
-        }
-      ).compositor;
-      if (disabled) compositor.disable_unredirect();
-      else compositor.enable_unredirect();
-    } else if (disabled) Meta.disable_unredirect_for_display(global.display);
-    else Meta.enable_unredirect_for_display(global.display);
+    if (disabled) global.compositor.disable_unredirect();
+    else global.compositor.enable_unredirect();
   }
 
   dispose() {
@@ -788,11 +1040,17 @@ export class NotificationStack {
     this.shellSignals = [];
     this.injectionManager.clear();
     this.reconnectSources();
-    const pending = this.queue.map((banner) => banner.notification);
-    const banners = [...this.banners.values()];
-    this.banners.clear();
+    const pending = this.queue.flatMap((pile) =>
+      pile.cards.map((card) => card.notification),
+    );
+    for (const card of this.cards.values()) {
+      for (const signal of card.signals) card.notification.disconnect(signal);
+    }
+    this.cards.clear();
+    const piles = [...this.piles];
+    this.piles.clear();
     this.queue = [];
-    for (const banner of banners) this.destroyBanner(banner);
+    for (const pile of piles) this.destroyPile(pile);
     for (const stack of this.stacks.values()) {
       Main.layoutManager.removeChrome(stack.actor);
       stack.actor.destroy();

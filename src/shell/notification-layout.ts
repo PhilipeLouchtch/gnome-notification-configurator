@@ -59,8 +59,11 @@ const NotificationSlot = GObject.registerClass(
   },
 );
 
-export function createNotificationSlot(actor: St.Widget) {
-  const slot = new NotificationSlot({ reactive: false, x_expand: true });
+export function createNotificationSlot(
+  actor: St.Widget,
+  alignment: { x_expand: boolean; y_align: Clutter.ActorAlign },
+) {
+  const slot = new NotificationSlot({ reactive: false, ...alignment });
   slot.banner = actor;
   const child = actor.get_first_child();
   const relayout = child?.connect("queue-relayout", () =>

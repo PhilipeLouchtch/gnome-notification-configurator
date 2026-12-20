@@ -4,10 +4,9 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { SettingsManager, VerticalPosition } from "../utils/settings.js";
 
-export type BannerMessage = St.Button & {
+export type BannerContent = St.Widget & {
   expanded: boolean;
   expand: (animate: boolean) => void;
-  _header: { expandButton: St.Button };
 };
 
 type FocusGrabber = {
@@ -64,9 +63,9 @@ export class BannerLifecycle {
   constructor(
     private settingsManager: SettingsManager,
     notification: MessageTray.Notification,
-    message: BannerMessage,
+    content: BannerContent,
     private hidden: () => void,
-    private hiding: () => void,
+    private hiding: () => boolean,
   ) {
     const actor = new St.Widget({
       layout_manager: new Clutter.BinLayout(),
@@ -76,9 +75,9 @@ export class BannerLifecycle {
       opacity: 0,
     }) as Lifecycle;
     this.actor = actor;
-    actor.add_child(message);
+    actor.add_child(content);
     actor._bannerBin = actor;
-    actor._banner = message as unknown as NonNullable<Lifecycle["_banner"]>;
+    actor._banner = content as unknown as NonNullable<Lifecycle["_banner"]>;
     actor._notification = notification;
     actor._notificationQueue = [];
     actor._notificationState = MessageTray.State.HIDDEN;
@@ -105,9 +104,7 @@ export class BannerLifecycle {
       this.hidden();
     };
     actor._hideNotification = (animate) => {
-      this.hiding();
-      actor._updateNotificationTimeout(0);
-      NATIVE_LIFECYCLE._hideNotification.call(actor, animate);
+      if (this.hiding()) this.conceal(animate);
     };
     actor._updateShowingNotification = () =>
       NATIVE_LIFECYCLE._updateShowingNotification.call(actor);
@@ -200,24 +197,36 @@ export class BannerLifecycle {
   }
 
   hide(animate: boolean) {
-    this.actor._hideNotification(animate);
+    this.conceal(animate);
+  }
+
+  private conceal(animate: boolean) {
+    this.actor._updateNotificationTimeout(0);
+    NATIVE_LIFECYCLE._hideNotification.call(this.actor, animate);
   }
 
   refreshTimeout() {
-    if (this.actor._notificationState === MessageTray.State.SHOWN) {
-      this.actor._showNotificationCompleted();
-      this.update();
-    }
+    if (this.actor._notificationState !== MessageTray.State.SHOWN) return;
+    this.actor._updateNotificationTimeout(0);
+    this.actor._showNotificationCompleted();
+    this.update();
   }
 
-  replaceMessage(message: BannerMessage) {
-    const previous = this.actor.get_first_child();
-    if (previous) this.actor.remove_child(previous);
-    this.actor.add_child(message);
-    this.actor._banner = message as unknown as NonNullable<
-      Lifecycle["_banner"]
-    >;
-    previous?.destroy();
+  get notification() {
+    return this.actor._notification;
+  }
+
+  promote(notification: MessageTray.Notification) {
+    const actor = this.actor;
+    actor._notification = notification;
+    if (!this.started) return;
+    notification.acknowledged = true;
+    if (
+      notification.urgency === MessageTray.Urgency.CRITICAL ||
+      notification.source?.policy.forceExpanded
+    )
+      actor._expandBanner(true);
+    this.refreshTimeout();
   }
 
   dispose() {
