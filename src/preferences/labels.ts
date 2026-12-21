@@ -29,6 +29,8 @@ export function configurationLabels(): Map<string, string> {
       "overrides.stacking": _("Override Visible Notifications"),
       "stacking.maximumVisible": _("Maximum Visible Notifications"),
       "stacking.direction": _("Stack Direction"),
+      "stacking.layout": _("Layout"),
+      "stacking.order": _("Pile Order"),
       "overrides.timeout": _("Override Notification Timeout"),
       "overrides.urgency": _("Override Urgency"),
       "overrides.sound": _("Override Notification Sound"),

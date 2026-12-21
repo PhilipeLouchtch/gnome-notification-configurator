@@ -4,10 +4,9 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { SettingsManager, VerticalPosition } from "../utils/settings.js";
 
-export type BannerMessage = St.Button & {
+export type BannerContent = St.Widget & {
   expanded: boolean;
   expand: (animate: boolean) => void;
-  _header: { expandButton: St.Button };
 };
 
 type FocusGrabber = {
@@ -36,10 +35,6 @@ type Lifecycle = St.Widget &
     _onNotificationHoverChanged: () => void;
     _onNotificationLeftTimeout: () => void;
     _onIdleMonitorBecameActive: () => void;
-    _onNotificationKeyRelease: (
-      actor: St.Widget,
-      event: Clutter.Event,
-    ) => boolean;
     _expireNotification: () => void;
     _expandBanner: (automatic: boolean) => void;
     _ensureBannerFocused: () => void;
@@ -64,9 +59,9 @@ export class BannerLifecycle {
   constructor(
     private settingsManager: SettingsManager,
     notification: MessageTray.Notification,
-    message: BannerMessage,
+    content: BannerContent,
     private hidden: () => void,
-    private hiding: () => void,
+    private hiding: () => boolean,
   ) {
     const actor = new St.Widget({
       layout_manager: new Clutter.BinLayout(),
@@ -76,9 +71,9 @@ export class BannerLifecycle {
       opacity: 0,
     }) as Lifecycle;
     this.actor = actor;
-    actor.add_child(message);
+    actor.add_child(content);
     actor._bannerBin = actor;
-    actor._banner = message as unknown as NonNullable<Lifecycle["_banner"]>;
+    actor._banner = content as unknown as NonNullable<Lifecycle["_banner"]>;
     actor._notification = notification;
     actor._notificationQueue = [];
     actor._notificationState = MessageTray.State.HIDDEN;
@@ -105,9 +100,7 @@ export class BannerLifecycle {
       this.hidden();
     };
     actor._hideNotification = (animate) => {
-      this.hiding();
-      actor._updateNotificationTimeout(0);
-      NATIVE_LIFECYCLE._hideNotification.call(actor, animate);
+      if (this.hiding()) this.conceal(animate);
     };
     actor._updateShowingNotification = () =>
       NATIVE_LIFECYCLE._updateShowingNotification.call(actor);
@@ -135,10 +128,15 @@ export class BannerLifecycle {
       NATIVE_LIFECYCLE._ensureBannerFocused.call(actor);
     this.signals = [
       actor.connect("notify::hover", () => actor._onNotificationHoverChanged()),
+      // The tray binds Escape on its class; this actor is a plain widget.
       actor.connect(
         "key-release-event",
-        (_actor: St.Widget, event: Clutter.Event) =>
-          NATIVE_LIFECYCLE._onNotificationKeyRelease.call(actor, actor, event),
+        (_actor: St.Widget, event: Clutter.Event) => {
+          if (event.get_key_symbol() !== Clutter.KEY_Escape)
+            return Clutter.EVENT_PROPAGATE;
+          actor._expireNotification();
+          return Clutter.EVENT_STOP;
+        },
       ),
     ];
   }
@@ -200,24 +198,43 @@ export class BannerLifecycle {
   }
 
   hide(animate: boolean) {
-    this.actor._hideNotification(animate);
+    this.conceal(animate);
+  }
+
+  private conceal(animate: boolean) {
+    this.actor._updateNotificationTimeout(0);
+    NATIVE_LIFECYCLE._hideNotification.call(this.actor, animate);
   }
 
   refreshTimeout() {
-    if (this.actor._notificationState === MessageTray.State.SHOWN) {
-      this.actor._showNotificationCompleted();
-      this.update();
-    }
+    if (this.actor._notificationState !== MessageTray.State.SHOWN) return;
+    this.actor._updateNotificationTimeout(0);
+    this.actor._showNotificationCompleted();
+    this.update();
   }
 
-  replaceMessage(message: BannerMessage) {
-    const previous = this.actor.get_first_child();
-    if (previous) this.actor.remove_child(previous);
-    this.actor.add_child(message);
-    this.actor._banner = message as unknown as NonNullable<
-      Lifecycle["_banner"]
-    >;
-    previous?.destroy();
+  /** Whether the user dismissed the front card (Escape); clears the request. */
+  consumeDismissal() {
+    const dismissed = this.actor._notificationExpired;
+    this.actor._notificationExpired = false;
+    return dismissed;
+  }
+
+  get notification() {
+    return this.actor._notification;
+  }
+
+  promote(notification: MessageTray.Notification) {
+    const actor = this.actor;
+    actor._notification = notification;
+    if (!this.started) return;
+    notification.acknowledged = true;
+    if (
+      notification.urgency === MessageTray.Urgency.CRITICAL ||
+      notification.source?.policy.forceExpanded
+    )
+      actor._expandBanner(true);
+    this.refreshTimeout();
   }
 
   dispose() {

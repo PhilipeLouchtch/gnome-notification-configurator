@@ -7,7 +7,6 @@ import St from "gi://St";
 import { InjectionManager } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageList from "resource:///org/gnome/shell/ui/messageList.js";
-import * as Mpris from "resource:///org/gnome/shell/ui/mpris.js";
 import {
   MEDIA_PLAYER_LAYOUT,
   hideMediaSource,
@@ -32,20 +31,15 @@ type MediaMessage = St.Button & {
   _bodyLabel: St.Label;
   _mediaControls: St.BoxLayout;
 };
-type MediaNamespace = { MediaMessage?: { prototype: MediaMessage } };
+type MediaNamespace = { MediaMessage: { prototype: MediaMessage } };
 type MediaView = St.Widget & {
   _addPlayer: (player: Player) => void;
   _removePlayer: (player: Player) => void;
   _playerToMessage: Map<Player, MediaMessage>;
   _mediaSource: { players: Player[] };
 };
-type MediaSection = St.Widget & {
-  _sync: () => void;
-  removeMessage: (message: MediaMessage, animate: boolean) => void;
-};
 type CalendarMessages = {
-  _messageView?: MediaView;
-  _mediaSection?: MediaSection;
+  _messageView: MediaView;
 };
 
 function extendStyle(
@@ -55,14 +49,6 @@ function extendStyle(
   return style ? `${style.replace(/;\s*$/, "")}; ${overrides}` : overrides;
 }
 
-type SnippetEffect = Clutter.Effect & {
-  set_uniform_float: (
-    name: string,
-    components: number,
-    contents: number[],
-  ) => void;
-};
-
 const CORNER_DECLARATIONS = "uniform vec3 corners;";
 const CORNER_SHADER = `
   vec2 corner = abs((cogl_tex_coord_in[0].xy - 0.5) * corners.xy) - (corners.xy * 0.5 - corners.z);
@@ -70,56 +56,17 @@ const CORNER_SHADER = `
   cogl_color_out *= 1.0 - smoothstep(-1.0, 0.0, distance);
 `;
 
-const LegacyRoundedClip = Shell.GLSLEffect
-  ? GObject.registerClass(
-      class LegacyRoundedClip extends Shell.GLSLEffect {
-        vfunc_build_pipeline() {
-          this.add_glsl_snippet(
-            Cogl.SnippetHook.FRAGMENT,
-            CORNER_DECLARATIONS,
-            CORNER_SHADER,
-            false,
-          );
-        }
-      },
-    )
-  : null;
-
-const createSnippetEffect = (
-  Clutter.ShaderEffect as typeof Clutter.ShaderEffect & {
-    new_with_snippet?: (snippet: Cogl.Snippet) => SnippetEffect;
-  }
-).new_with_snippet?.bind(Clutter.ShaderEffect);
-
 class RoundedClip {
-  readonly effect: Clutter.Effect;
+  readonly effect = Clutter.ShaderEffect.new_with_snippet(
+    Cogl.Snippet.new(
+      Cogl.SnippetHook.FRAGMENT,
+      CORNER_DECLARATIONS,
+      CORNER_SHADER,
+    ),
+  );
   private dimensions = "";
-  private setCorners: (corners: number[]) => void;
 
   constructor() {
-    if (createSnippetEffect) {
-      const effect = createSnippetEffect(
-        Cogl.Snippet.new(
-          Cogl.SnippetHook.FRAGMENT,
-          CORNER_DECLARATIONS,
-          CORNER_SHADER,
-        ),
-      );
-      this.effect = effect;
-      this.setCorners = (corners) =>
-        effect.set_uniform_float("corners", 3, corners);
-    } else if (LegacyRoundedClip) {
-      const effect = new LegacyRoundedClip();
-      this.effect = effect;
-      this.setCorners = (corners) =>
-        effect.set_uniform_float(
-          effect.get_uniform_location("corners"),
-          3,
-          corners,
-        );
-    } else {
-      throw new Error("No supported shader effect is available");
-    }
     this.effect.enabled = false;
   }
 
@@ -129,7 +76,11 @@ class RoundedClip {
     const dimensions = `${width}:${height}:${radius}`;
     if (dimensions === this.dimensions) return;
     this.dimensions = dimensions;
-    this.setCorners([width, height, Math.min(radius, width / 2, height / 2)]);
+    this.effect.set_uniform_float("corners", 3, [
+      width,
+      height,
+      Math.min(radius, width / 2, height / 2),
+    ]);
     this.effect.queue_repaint();
   }
 }
@@ -476,71 +427,38 @@ export class MediaPlayerManager {
   )._messageList;
 
   constructor(private settingsManager: SettingsManager) {
-    const mediaMessage =
-      (MessageList as unknown as MediaNamespace).MediaMessage ??
-      (Mpris as unknown as MediaNamespace).MediaMessage;
-    if (mediaMessage) {
-      const manager = this;
-      this.injectionManager.overrideMethod(
-        mediaMessage.prototype,
-        "_update",
-        (original) =>
-          function (this: MediaMessage) {
-            original.call(this);
-            manager.update(this);
-          },
-      );
-    }
-    const view = this.calendar._messageView;
-    if (view) {
-      const manager = this;
-      this.injectionManager.overrideMethod(
-        Object.getPrototypeOf(view) as MediaView,
-        "_removePlayer",
-        (original) =>
-          function (this: MediaView, player: Player) {
-            const message = this._playerToMessage.get(player);
-            if (message) manager.cards.get(message)?.prepareRemoval();
-            original.call(this, player);
-          },
-      );
-      this.injectionManager.overrideMethod(
-        Object.getPrototypeOf(view) as MediaView,
-        "_addPlayer",
-        (original) => {
-          return function (this: MediaView, player: Player) {
-            if (settingsManager.mediaPlayer?.enabled !== false)
-              original.call(this, player);
-          };
+    const manager = this;
+    this.injectionManager.overrideMethod(
+      (MessageList as unknown as MediaNamespace).MediaMessage.prototype,
+      "_update",
+      (original) =>
+        function (this: MediaMessage) {
+          original.call(this);
+          manager.update(this);
         },
-      );
-    }
-    const section = this.calendar._mediaSection;
-    if (section) {
-      const manager = this;
-      this.injectionManager.overrideMethod(
-        Object.getPrototypeOf(section) as MediaSection,
-        "_sync",
-        (original) =>
-          function (this: MediaSection) {
-            original.call(this);
-            this.visible &&= settingsManager.mediaPlayer?.enabled !== false;
-          },
-      );
-      this.injectionManager.overrideMethod(
-        Object.getPrototypeOf(section) as MediaSection,
-        "removeMessage",
-        (original) =>
-          function (
-            this: MediaSection,
-            message: MediaMessage,
-            animate: boolean,
-          ) {
-            manager.cards.get(message)?.prepareRemoval();
-            original.call(this, message, animate);
-          },
-      );
-    }
+    );
+    const viewPrototype = Object.getPrototypeOf(
+      this.calendar._messageView,
+    ) as MediaView;
+    this.injectionManager.overrideMethod(
+      viewPrototype,
+      "_removePlayer",
+      (original) =>
+        function (this: MediaView, player: Player) {
+          const message = this._playerToMessage.get(player);
+          if (message) manager.cards.get(message)?.prepareRemoval();
+          original.call(this, player);
+        },
+    );
+    this.injectionManager.overrideMethod(
+      viewPrototype,
+      "_addPlayer",
+      (original) =>
+        function (this: MediaView, player: Player) {
+          if (settingsManager.mediaPlayer?.enabled !== false)
+            original.call(this, player);
+        },
+    );
     this.settingsListener = settingsManager.events.on(
       "mediaPlayerChanged",
       () => this.refresh(),
@@ -577,18 +495,12 @@ export class MediaPlayerManager {
 
   private refresh() {
     const configuration = this.settingsManager.mediaPlayer;
-    this.calendar._mediaSection?._sync();
     const view = this.calendar._messageView;
-    if (view) {
-      if (configuration?.enabled === false) {
-        for (const player of [...view._playerToMessage.keys()])
-          view._removePlayer(player);
-      } else {
-        for (const player of view._mediaSource.players) {
-          if (player.canPlay && !view._playerToMessage.has(player))
-            view._addPlayer(player);
-        }
-      }
+    if (configuration?.enabled === false) {
+      for (const player of [...view._playerToMessage.keys()])
+        view._removePlayer(player);
+    } else {
+      this.restorePlayers();
     }
     const visit = (actor: Clutter.Actor) => {
       if (
@@ -615,19 +527,20 @@ export class MediaPlayerManager {
   dispose() {
     this.settingsManager.events.off(this.settingsListener);
     this.injectionManager.clear();
-    this.calendar._mediaSection?._sync();
     for (const [message, signals] of this.pending) {
       for (const signal of signals) message.disconnect(signal);
     }
     this.pending.clear();
     for (const card of this.cards.values()) card.dispose();
     this.cards.clear();
+    this.restorePlayers();
+  }
+
+  private restorePlayers() {
     const view = this.calendar._messageView;
-    if (view) {
-      for (const player of view._mediaSource.players) {
-        if (player.canPlay && !view._playerToMessage.has(player))
-          view._addPlayer(player);
-      }
+    for (const player of view._mediaSource.players) {
+      if (player.canPlay && !view._playerToMessage.has(player))
+        view._addPlayer(player);
     }
   }
 }

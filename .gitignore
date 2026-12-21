@@ -5,3 +5,4 @@ schemas/gschemas.compiled
 dist
 *.zip
 *~
+/screenshots

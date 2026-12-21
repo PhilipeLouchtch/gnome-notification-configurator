@@ -24,7 +24,11 @@ export class ProcessingAdapter {
         return;
       }
 
-      if (configuration.rateLimiting.enabled) {
+      // Piles exist to collect repeated notifications from an app.
+      if (
+        configuration.rateLimiting.enabled &&
+        configuration.stacking.layout !== "grouped"
+      ) {
         const threshold = configuration.rateLimiting.notificationThreshold;
         const lastNotification = timings[sourceTitle];
 

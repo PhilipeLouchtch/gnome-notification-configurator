@@ -1,0 +1,6 @@
+{
+  "name": "Screenshot automation",
+  "description": "Enables unsafe mode so the screenshot script can drive GNOME Shell over D-Bus",
+  "uuid": "unsafe-mode@screenshots",
+  "shell-version": ["51"]
+}
