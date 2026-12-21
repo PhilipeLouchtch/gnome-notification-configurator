@@ -812,15 +812,15 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       updateRateLimitVisibility();
     });
 
-    const rateLimitOverrideRow = overrides
-      ? this.addOverrideRow(
-          rateLimitGroup,
-          overrides,
-          "rateLimiting",
-          onSave,
-          updateRateLimitVisibility,
-        )
-      : null;
+    if (overrides) {
+      this.addOverrideRow(
+        rateLimitGroup,
+        overrides,
+        "rateLimiting",
+        onSave,
+        updateRateLimitVisibility,
+      );
+    }
 
     rateLimitGroup.add(rateLimitEnabledRow);
     rateLimitGroup.add(thresholdRow);
@@ -837,7 +837,7 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
     const layoutRow = new Adw.ComboRow({
       title: _("Layout"),
       subtitle: _(
-        "List shows banners one above another; grouped piles each app's banners and places the piles side by side. Choosing grouped turns off rate limiting so repeated notifications from an app can pile up",
+        "List shows banners one above another; grouped piles each app's banners and places the piles side by side. Rate limiting does not apply to grouped notifications",
       ),
       model: Gtk.StringList.new([_("List"), _("Grouped by App")]),
       selected: config.stacking.layout === "grouped" ? 1 : 0,
@@ -906,10 +906,6 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
     layoutRow.connect("notify::selected", () => {
       config.stacking.layout =
         layoutRow.get_selected() === 1 ? "grouped" : "list";
-      if (config.stacking.layout === "grouped") {
-        rateLimitOverrideRow?.set_active(true);
-        rateLimitEnabledRow.set_active(false);
-      }
       onSave();
       updateVisibleNotifications();
     });
@@ -1453,7 +1449,6 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       updateVisibility();
     });
     group.add(row);
-    return row;
   }
 
   private addThemeEditor(

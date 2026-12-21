@@ -71,11 +71,10 @@ globally or in a pattern override.
 - Monitor, vertical position, margins, colors, hidden bodies and title rows,
   fullscreen, Do Not Disturb and urgency settings all apply as before. Custom
   background colors are shaded on lower cards so the pile stays readable
-- **Rate limiting** applies before grouping and closes any further
-  notification from the same app within its threshold, which would keep piles
-  from growing. Choosing **Grouped by App** in the preferences therefore turns
-  rate limiting off (for a pattern, it switches on the pattern's rate-limiting
-  override with rate limiting disabled). You can turn it back on afterwards
+- **Rate limiting** does not apply while the grouped layout is in effect, for
+  the global settings and for patterns alike: piles exist to collect repeated
+  notifications from an app, which rate limiting would close. It still applies
+  to the list layout
 
 ## Features
 
@@ -85,7 +84,7 @@ globally or in a pattern override.
 - **Notification Filtering** - Hide or close matching notifications before they
   appear
 - **Notification Rate Limiting** - Hide or close frequent notifications from the
-  same application within a configurable time threshold
+  same application within a configurable time threshold (list layout only)
 - **Notification Center Controls** - Disable stacking for matching
   notifications and set how many notifications are kept per source
 - **Visible Notifications** - Choose a layout, globally or for matching

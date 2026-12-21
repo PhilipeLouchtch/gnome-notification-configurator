@@ -529,6 +529,32 @@ const tray = Main.messageTray;
     clear()
 
 
+def scene_rate_limiting():
+    limits = {"enabled": True, "notificationThreshold": 5000, "action": "close"}
+    configure(rateLimiting=limits)
+    notify("Chat", "Alex", "Lunch at noon?")
+    notify("Chat", "Sam", "Pushed the fix, can you take a look?")
+    notify("Chat", "Robin", "Build is green again")
+    time.sleep(1)
+    pile = pile_of("Robin")
+    check(
+        "rate limiting: grouped piles keep repeated notifications",
+        pile is not None and pile["cards"] == 3,
+        json.dumps(pile),
+    )
+    clear()
+    configure(stacking={"layout": "list"}, rateLimiting=limits)
+    notify("Chat", "Alex", "Lunch at noon?")
+    notify("Chat", "Sam", "Pushed the fix, can you take a look?")
+    time.sleep(1)
+    check(
+        "rate limiting: still closes repeats in the list layout",
+        fronts() == ["Alex"],
+        json.dumps(fronts()),
+    )
+    clear()
+
+
 SCENES = {
     "grouped": scene_grouped,
     "hover": scene_hover,
@@ -543,6 +569,7 @@ SCENES = {
     "rebuilt-card": scene_rebuilt_card,
     "queued-sounds": scene_queued_sounds,
     "disable": scene_disable,
+    "rate-limiting": scene_rate_limiting,
 }
 
 
