@@ -39,6 +39,7 @@ import {
 
 export const NOTIFICATIONS_PER_SOURCE_DEFAULT = 10;
 export const RECENT_ICONS_DEFAULT = 3;
+export const GROUP_KEY = "group_key";
 
 export type {
   IconsOnOpen,
@@ -59,6 +60,19 @@ export type Matcher = {
   title: string;
   body: string;
   appName: string;
+};
+
+export type GroupingField = "title" | "body";
+
+export type GroupingPattern = {
+  field: GroupingField;
+  pattern: string;
+};
+
+export type GroupingRule = {
+  app: string;
+  enabled: boolean;
+  patterns: GroupingPattern[];
 };
 
 export type Configuration = {
@@ -189,6 +203,11 @@ type SettingsEvents = {
   mediaPlayerChanged: [];
 };
 
+type CompiledGroupingPattern = {
+  field: GroupingField;
+  expression: RegExp | null;
+};
+
 export class SettingsManager {
   private settings: Gio.Settings;
   private settingSignals: number[] = [];
@@ -198,6 +217,7 @@ export class SettingsManager {
   private _globalConfiguration: GlobalConfiguration =
     SettingsManager.defaultGlobalConfiguration();
   private _patterns: PatternConfiguration[] = [];
+  private grouping = new Map<string, CompiledGroupingPattern[]>();
 
   events = new TypedEventEmitter<SettingsEvents>();
 
@@ -545,6 +565,24 @@ export class SettingsManager {
     return null;
   }
 
+  getGroupKeyFor(source: string, title: string, body: string): string | null {
+    const patterns = this.grouping.get(source.toLowerCase()) ?? [];
+    for (const { field, expression } of patterns) {
+      const text = field === "title" ? title : body;
+      const match = expression?.exec(text);
+      const groups: Record<string, string | undefined> | undefined =
+        match?.groups;
+      const candidate = !expression
+        ? text
+        : groups && Object.hasOwn(groups, GROUP_KEY)
+          ? groups[GROUP_KEY]
+          : match?.[0];
+      const key = candidate?.trim();
+      if (key) return key;
+    }
+    return null;
+  }
+
   getConfigurationFor(
     source: MatchableText,
     title: MatchableText,
@@ -625,6 +663,9 @@ export class SettingsManager {
     this._patterns = SettingsManager.parsePatternConfigurations(
       this.settings.get_string("patterns"),
     );
+    this.grouping = SettingsManager.compileGroupingRules(
+      SettingsManager.parseGroupingRules(this.settings.get_string("grouping")),
+    );
     this._colorsEnabled =
       this._globalConfiguration.colors.enabled ||
       this._patterns.some(
@@ -652,7 +693,7 @@ export class SettingsManager {
       this.events.emit("mediaPlayerChanged");
     };
 
-    for (const key of ["global", "patterns"]) {
+    for (const key of ["global", "patterns", "grouping"]) {
       this.settingSignals.push(
         this.settings.connect(`changed::${key}`, reload),
       );
@@ -713,6 +754,57 @@ export class SettingsManager {
     } catch {
       return [];
     }
+  }
+
+  static parseGroupingRules(value: string): GroupingRule[] {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed)
+        ? parsed.map((candidate) =>
+            SettingsManager.normalizeGroupingRule(candidate),
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  static normalizeGroupingRule(candidate: unknown): GroupingRule {
+    const object = (candidate ?? {}) as Partial<GroupingRule>;
+    const patterns: unknown[] = Array.isArray(object.patterns)
+      ? object.patterns
+      : [];
+    return {
+      app: normalizeString(object.app, ""),
+      enabled: normalizeBoolean(object.enabled, true),
+      patterns: patterns.map((pattern) => {
+        const entry = (pattern ?? {}) as Partial<GroupingPattern>;
+        return {
+          field: entry.field === "body" ? "body" : "title",
+          pattern: normalizeString(entry.pattern, ""),
+        };
+      }),
+    };
+  }
+
+  private static compileGroupingRules(rules: GroupingRule[]) {
+    const grouping = new Map<string, CompiledGroupingPattern[]>();
+    for (const rule of rules) {
+      const app = rule.app.trim().toLowerCase();
+      if (!rule.enabled || !app || grouping.has(app)) continue;
+      const patterns: CompiledGroupingPattern[] = [];
+      for (const { field, pattern } of rule.patterns) {
+        if (!pattern) {
+          patterns.push({ field, expression: null });
+          continue;
+        }
+        try {
+          patterns.push({ field, expression: new RegExp(pattern, "i") });
+        } catch {}
+      }
+      grouping.set(app, patterns);
+    }
+    return grouping;
   }
 
   static normalizePattern(candidate: unknown): PatternConfiguration {

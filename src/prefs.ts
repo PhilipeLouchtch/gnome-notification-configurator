@@ -9,6 +9,7 @@ import {
 } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
 import { migrateRegexSchema } from "./migrations/regex.js";
+import { GroupingPage } from "./preferences/grouping.js";
 import { createMonitorRow } from "./preferences/monitors.js";
 import {
   addMediaPlayerGroup,
@@ -144,31 +145,64 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
     window.add(patternsPage);
     this.buildPatternsPage(window, patternsPage);
 
+    const buildGroupingPage = () =>
+      new GroupingPage(
+        window,
+        this.settings,
+        this.globalConfig.stacking.layout === "grouped",
+        () => {
+          this.globalConfig.stacking.layout = "grouped";
+          this.saveGlobal();
+          rebuild();
+          window.set_visible_page(groupingPage.page);
+        },
+      );
+    let groupingPage = buildGroupingPage();
+    window.add(groupingPage.page);
+
     let notificationCenterPage = this.buildNotificationCenterPage();
     window.add(notificationCenterPage.page);
 
     const syncPage = buildSyncPage(window, this.settings, () => {
       this.loadData();
-      window.remove(globalPage.page);
-      globalPage = new SectionedPreferences({
-        title: _("Global"),
-        icon_name: "preferences-system-symbolic",
-      });
-      window.remove(patternsPage);
-      window.remove(notificationCenterPage.page);
-      notificationCenterPage = this.buildNotificationCenterPage();
-      window.remove(syncPage);
-      window.add(globalPage.page);
-      window.add(patternsPage);
-      window.add(notificationCenterPage.page);
-      window.add(syncPage);
-      this.buildGlobalPage(globalPage);
-      this.rebuildPatternsList(window);
+      rebuild();
       window.set_visible_page(syncPage);
     });
     window.add(syncPage);
 
+    const rebuild = () => {
+      for (const page of [
+        globalPage.page,
+        patternsPage,
+        groupingPage.page,
+        notificationCenterPage.page,
+        syncPage,
+      ])
+        window.remove(page);
+      globalPage = new SectionedPreferences({
+        title: _("Global"),
+        icon_name: "preferences-system-symbolic",
+      });
+      groupingPage = buildGroupingPage();
+      notificationCenterPage = this.buildNotificationCenterPage();
+      for (const page of [
+        globalPage.page,
+        patternsPage,
+        groupingPage.page,
+        notificationCenterPage.page,
+        syncPage,
+      ])
+        window.add(page);
+      this.buildGlobalPage(globalPage);
+      this.rebuildPatternsList(window);
+    };
+
+    const globalChanged = this.settings.connect("changed::global", () =>
+      groupingPage.setGrouped(this.globalConfig.stacking.layout === "grouped"),
+    );
+
     window.connect("close-request", () => {
+      this.settings.disconnect(globalChanged);
       this.monitors.dispose();
     });
   }
@@ -886,13 +920,13 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       maximumVisibleRow.set_visible(active);
       maximumVisibleRow.set_title(
         grouped
-          ? _("Maximum Visible Apps")
+          ? _("Maximum Visible Piles")
           : _("Maximum Visible Notifications"),
       );
       maximumVisibleRow.set_subtitle(
         grouped
           ? _(
-              "Number of app piles shown side by side; additional apps wait for a free space",
+              "Number of piles shown side by side; additional piles wait for a free space",
             )
           : _(
               "1 shows notifications one at a time; additional notifications wait for a free space",

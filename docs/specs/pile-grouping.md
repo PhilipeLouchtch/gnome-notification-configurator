@@ -1,6 +1,7 @@
 # Spec: pile grouping rules
 
-Status: draft for review. Nothing is implemented yet.
+Status: agreed and implemented. The decisions on the former open questions are
+listed at the end.
 
 ## Goal
 
@@ -40,9 +41,9 @@ expression. What apps put there differs per app; some common shapes:
 | Mail | `New mail` | `Work · Invoice #1042` | part of the body |
 | Build script | `Build failed: web-app #142` | `3 tests failed` | part of the title |
 
-The table shows the shapes, not verified output of specific apps. Before
-building I want to check them against the apps you actually use (see open
-questions).
+The table shows the shapes, not verified output of specific apps. The rules are
+generic and written by the user; ready-made rules for known apps may follow
+later.
 
 ## Settings
 
@@ -60,7 +61,8 @@ notifications and not to others.
   or typed in for things like `notify-send` scripts.
 - **Patterns are tried top to bottom; the first match wins.** Each pattern has:
   - **Match In:** Title or Body.
-  - **Pattern:** a regular expression. The group key is the text captured by the
+  - **Pattern:** a regular expression, matched ignoring case like the pattern
+    matchers. The group key is the text captured by the
     group named `group_key`, written `(?<group_key>…)`. Without that group, the
     whole match is the key. An empty pattern takes the whole title or body.
 - **Only the named group counts.** Other groups, named or not, are ignored, so
@@ -219,7 +221,7 @@ flowchart TD
     Q -- yes --> R[Insert the card per Pile Order;<br/>if it becomes the top card,<br/>restart that pile's timer]
     Q -- no --> S[Create a pile and queue it]
     S --> T{Row has room<br/>and is under Maximum<br/>Visible Piles?}
-    T -- yes --> U[Place the pile:<br/>next to the app's other piles<br/>if there are any, otherwise<br/>at the row's inner end]
+    T -- yes --> U[Place the pile<br/>at the row's inner end]
     T -- no --> V[Wait in the queue;<br/>its cards collect there]
     V -->|a pile leaves| T
 ```
@@ -229,26 +231,11 @@ expires and the next one moves up, and the pile leaves after its last card. For
 listed apps that all happens **per group key**, which is the point: a busy
 subject doesn't push a quiet one off the screen.
 
-## Placing piles of the same app
+## Placing piles
 
-With several piles per app, the row fills up faster, and piles of the same app
-could end up scattered between other apps. Proposal: **a new pile is placed right
-next to the existing piles of its app**, on the inner side, so an app's piles stay
-together. A pile for a new app goes where new piles go today.
-
-```mermaid
-flowchart LR
-    subgraph before[Row before]
-        M1[Calendar] --- T1[Telegram: Family]
-        T1 --- C1[Thunderbird: Work]
-    end
-    subgraph after[A message from Alex arrives]
-        M2[Calendar] --- T2[Telegram: Family]
-        T2 --- T3[Telegram: Alex]
-        T3 --- C2[Thunderbird: Work]
-    end
-    before --> after
-```
+Piles from grouping rules get no special treatment: a new pile goes where new
+piles go today, at the row's inner end, whatever app it belongs to. An app's
+piles can therefore end up between other apps' piles.
 
 ## What changes elsewhere
 
@@ -256,7 +243,7 @@ flowchart LR
   its stored name and value; only the label changes, since a pile is no longer
   always an app.
 - **The pile header stays as GNOME draws it** (app icon and name). The subject is
-  usually visible in the card itself. See the open questions.
+  usually visible in the card itself.
 - **The notification center is unchanged.** It keeps GNOME's per-app groups.
   Splitting it by group key would mean replacing GNOME's own message list, which
   is a much bigger change.
@@ -286,15 +273,10 @@ flowchart LR
 - Ready-made rules for specific apps (possible later, once real notification
   formats are checked).
 
-## Open questions
+## Decisions
 
-1. **Which apps do you want to split first?** I'd like to check what their
-   notifications look like on GNOME 51 before building, to make sure title and
-   body patterns cover them.
-2. **Pile header.** Keep GNOME's app header (recommended), or show
-   "App › group key" so piles are easier to tell apart at a glance.
-3. **Keeping an app's piles together.** Recommended as described. The alternative
-   is placing every new pile at the inner end, regardless of app.
-4. **Per-app limits.** Should there be a cap on how many piles one app can show at
-   once, so a single app can't take over the row? Recommended: not for now;
-   Maximum Visible Piles already limits the row.
+1. **Which apps first:** none. The rules stay generic and the user writes the
+   patterns. Ready-made patterns for known apps may follow in a later change.
+2. **Pile header:** GNOME's app header is kept.
+3. **Placement:** no special rules. Every new pile goes to the row's inner end.
+4. **Per-app limits:** none. Maximum Visible Piles limits the row.

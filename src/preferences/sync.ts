@@ -70,6 +70,9 @@ export function buildSyncPage(
                 patterns: SettingsManager.parsePatternConfigurations(
                   settings.get_string("patterns"),
                 ),
+                grouping: SettingsManager.parseGroupingRules(
+                  settings.get_string("grouping"),
+                ),
               },
               null,
               2,
@@ -179,9 +182,21 @@ function showImportDialog(
 ) {
   const previousGlobal = settings.get_string("global");
   const previousPatterns = settings.get_string("patterns");
+  const previousGrouping = settings.get_string("grouping");
   const global = SettingsManager.parseGlobalConfiguration(previousGlobal);
   const patterns = SettingsManager.parsePatternConfigurations(previousPatterns);
+  const grouping = SettingsManager.parseGroupingRules(previousGrouping);
   const entries: ImportEntry[] = [];
+  const groupingEntries = configuration.grouping.map((rule) => ({
+    rule,
+    index: grouping.findIndex(
+      (existing) =>
+        existing.app.trim().toLowerCase() === rule.app.trim().toLowerCase(),
+    ),
+    selected: true,
+  }));
+  const anySelected = () =>
+    [...entries, ...groupingEntries].some((entry) => entry.selected);
   if (configuration.global)
     entries.push(
       createImportEntry(
@@ -287,10 +302,7 @@ function showImportDialog(
     checkbox.connect("toggled", () => {
       entry.selected = checkbox.get_active();
       row.set_enable_expansion(entry.selected && entry.conflicts.size > 0);
-      dialog.set_response_enabled(
-        "import",
-        entries.some((candidate) => candidate.selected),
-      );
+      dialog.set_response_enabled("import", anySelected());
     });
     const card = new Gtk.ListBox({
       selection_mode: Gtk.SelectionMode.NONE,
@@ -299,7 +311,33 @@ function showImportDialog(
     card.append(row);
     entryCards.append(card);
   }
-  dialog.set_response_enabled("import", entries.length > 0);
+  for (const entry of groupingEntries) {
+    const checkbox = new Gtk.CheckButton({
+      active: true,
+      valign: Gtk.Align.CENTER,
+    });
+    const row = new Adw.ActionRow({
+      title: entry.rule.app || _("Unnamed Application"),
+      subtitle:
+        entry.index >= 0
+          ? _("Replaces an existing grouping rule")
+          : _("Add as a new grouping rule"),
+      use_markup: false,
+    });
+    row.add_prefix(checkbox);
+    row.set_activatable_widget(checkbox);
+    checkbox.connect("toggled", () => {
+      entry.selected = checkbox.get_active();
+      dialog.set_response_enabled("import", anySelected());
+    });
+    const card = new Gtk.ListBox({
+      selection_mode: Gtk.SelectionMode.NONE,
+      css_classes: ["boxed-list"],
+    });
+    card.append(row);
+    entryCards.append(card);
+  }
+  dialog.set_response_enabled("import", anySelected());
   dialog.set_extra_child(
     new Gtk.ScrolledWindow({
       child: entryCards,
@@ -314,7 +352,8 @@ function showImportDialog(
     try {
       if (
         settings.get_string("global") !== previousGlobal ||
-        settings.get_string("patterns") !== previousPatterns
+        settings.get_string("patterns") !== previousPatterns ||
+        settings.get_string("grouping") !== previousGrouping
       ) {
         throw new Error(
           _(
@@ -366,6 +405,20 @@ function showImportDialog(
       ) {
         pending.revert();
         throw new Error(_("Patterns could not be saved."));
+      }
+      const selectedGrouping = groupingEntries.filter(
+        (entry) => entry.selected,
+      );
+      for (const entry of selectedGrouping) {
+        if (entry.index >= 0) grouping[entry.index] = entry.rule;
+        else grouping.push(entry.rule);
+      }
+      if (
+        selectedGrouping.length &&
+        !pending.set_string("grouping", JSON.stringify(grouping))
+      ) {
+        pending.revert();
+        throw new Error(_("Grouping rules could not be saved."));
       }
       pending.apply();
       onImported();

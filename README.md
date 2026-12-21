@@ -23,6 +23,8 @@ notification behavior that would not fit the upstream project.
 
 - **Grouped banners** - a new layout that piles banners per app and places the
   piles horizontally. See [Grouped banners](#grouped-banners)
+- **Pile grouping rules** - split an app's piles by a group key taken from the
+  notification title or body. See [Pile grouping rules](#pile-grouping-rules)
 - **GNOME 51 and newer only** - code paths for GNOME 46-50 have been removed:
   - banners always use `MessageList.NotificationMessage`
   - unredirect is handled by `global.compositor`
@@ -48,8 +50,8 @@ globally or in a pattern override.
   the notification center
 - Piles from different apps are laid out side by side. The row is anchored to
   the configured horizontal position (left, center, right or fill) and grows
-  inward from that edge. **Maximum Visible Apps** limits how many piles are
-  shown at once; further apps wait until a pile leaves, and also wait while
+  inward from that edge. **Maximum Visible Piles** limits how many piles are
+  shown at once; further piles wait until a pile leaves, and also wait while
   another pile would not fit on the screen
 - With the bottom vertical position, piles grow upward so the lower cards stay
   on screen
@@ -75,6 +77,30 @@ globally or in a pattern override.
   the global settings and for patterns alike: piles exist to collect repeated
   notifications from an app, which rate limiting would close. It still applies
   to the list layout
+
+### Pile grouping rules
+
+The **Grouping** tab lists apps whose banners get one pile per *group key*
+instead of one pile per app, such as one pile per chat or per mail account.
+Rules only apply while the layout is Grouped; the tab offers to switch the
+layout when it is not.
+
+- Apps are matched by the name shown on their notifications, ignoring case.
+  Pick one from the installed apps or type the name, for example for
+  `notify-send` scripts. If an app is listed more than once, the first enabled
+  entry is used
+- Each app has patterns that are tried top to bottom. A pattern reads the title
+  or the body with a case-insensitive regular expression. The text captured by
+  the group named `group_key` becomes the key, for example
+  `^(?<group_key>.+?)( \(\d+ messages?\))?$` turns `Alex (3 messages)` into
+  `Alex`. Without that group, the whole match is the key, and an empty pattern
+  takes the whole title or body
+- Keys are trimmed and case-sensitive. A notification whose patterns all fail
+  or capture nothing joins the app's normal pile
+- A card keeps its pile when the app later updates its title or body, and rule
+  changes only affect new notifications
+- Each pile has its own timer and is placed like any other pile. The pile
+  header and the notification center stay as GNOME draws them
 
 ## Features
 
@@ -183,8 +209,8 @@ When upgrading to a newer GNOME release, add its version to `shell-version` in
 `npm run screenshots` builds the extension in an Ubuntu 26.10 Docker container,
 starts a headless GNOME Shell with a virtual monitor, sends notifications and
 saves screenshots of each scenario to `screenshots/` (grouped piles, hover
-fan-out, expiry, pile order, bottom-right placement, the visible app limit and
-the list layout). A small helper extension in `scripts/screenshots` enables
+fan-out, expiry, pile order, bottom-right placement, the visible pile limit,
+the list layout and piles split by grouping rules). A small helper extension in `scripts/screenshots` enables
 GNOME Shell's unsafe mode inside the container so the script can drive the
 shell over D-Bus. Pass `SCENES=grouped,expiry` to run a subset.
 
