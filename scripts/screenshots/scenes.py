@@ -281,6 +281,39 @@ def scene_overflow():
     clear()
 
 
+def scene_split():
+    configure()
+    gsettings(
+        SCHEMA,
+        "grouping",
+        json.dumps(
+            [
+                {
+                    "app": "chat",
+                    "enabled": True,
+                    "patterns": [
+                        {
+                            "field": "title",
+                            "pattern": r"^(?<group_key>.+?)( \(\d+ messages?\))?$",
+                        }
+                    ],
+                }
+            ]
+        ),
+        os.environ["SCHEMA_DIR"],
+    )
+    time.sleep(0.5)
+    notify("Chat", "Family", "Alex: are you coming?")
+    notify("Mail", "Quarterly report", "The draft is ready for review")
+    notify("Chat", "Robin (2 messages)", "Build is green again")
+    notify("Chat", "Family", "Sam: on my way")
+    notify("Chat", "Robin", "Can you take a look?")
+    time.sleep(1)
+    screenshot("split", "banners")
+    gsettings(SCHEMA, "grouping", "[]", os.environ["SCHEMA_DIR"])
+    clear()
+
+
 def scene_list():
     configure(stacking={"layout": "list", "maximumVisible": 3})
     notify("Chat", "Alex", "Lunch at noon?")
@@ -299,6 +332,7 @@ SCENES = {
     "right-bottom": scene_right_bottom,
     "overflow": scene_overflow,
     "list": scene_list,
+    "split": scene_split,
 }
 
 
