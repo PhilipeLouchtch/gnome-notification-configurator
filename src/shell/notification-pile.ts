@@ -20,6 +20,11 @@ const ANIMATION_TIME = 200;
 const SECOND_IN_STACK = "second-in-stack";
 const LOWER_IN_STACK = "lower-in-stack";
 
+/** Hides a stacked card's text at once, as restack() does with a fade. */
+export function hideStackedContent(message: PileMessage) {
+  for (const content of message.get_children()) content.opacity = 0;
+}
+
 export const NotificationPile = GObject.registerClass(
   {
     Properties: {

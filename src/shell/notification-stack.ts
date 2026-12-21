@@ -21,6 +21,7 @@ import {
   NotificationPile,
   type PileCard,
   type PileMessage,
+  hideStackedContent,
 } from "./notification-pile.js";
 import {
   hideBannerAppTitleRow,
@@ -55,6 +56,7 @@ type Stack = {
   layout: StackLayout;
   origin: [number, number] | null;
   reflowUntil: number;
+  signals: Array<[St.Widget, number]>;
 };
 
 type Card = {
@@ -81,6 +83,7 @@ type Pile = {
   appearance: string;
   timeoutSettings: string;
   position: [number, number] | null;
+  actorSignals: number[];
 };
 
 type TraySource = MessageTray.Source & {
@@ -378,6 +381,7 @@ export class NotificationStack {
       appearance: "",
       timeoutSettings: "",
       position: null,
+      actorSignals: [],
     };
     this.piles.add(pile);
     this.queue.push(pile);
@@ -415,7 +419,8 @@ export class NotificationStack {
     if (this.isFront(card)) {
       card.notification.acknowledged = true;
       pile.removing = false;
-      pile.lifecycle.show();
+      // The pending entrance shows the updated card once it runs.
+      if (!pile.entrance) pile.lifecycle.show();
       return;
     }
     const configuration = this.configuration(card.notification);
@@ -592,7 +597,9 @@ export class NotificationStack {
   }
 
   private fits(visible: Pile[], monitor: number) {
-    const widths = visible.map((pile) => pile.slot?.width ?? 0);
+    const widths = visible.map(
+      (pile) => pile.slot?.get_preferred_width(-1)[1] ?? 0,
+    );
     const total = widths.reduce((sum, width) => sum + width, 0);
     return (
       total + Math.max(0, ...widths) <=
@@ -635,9 +642,10 @@ export class NotificationStack {
       layout,
       origin: null,
       reflowUntil: 0,
+      signals: [],
     };
     this.stacks.set(id, stack);
-    actor.connect("notify::allocation", () => {
+    const allocated = actor.connect("notify::allocation", () => {
       const allocation = actor.get_allocation_box();
       if (
         stack.origin &&
@@ -650,7 +658,13 @@ export class NotificationStack {
       stack.origin = [allocation.x1, allocation.y1];
       this.animateReflow(stack);
     });
-    container.connect("notify::allocation", () => this.animateReflow(stack));
+    const reflowed = container.connect("notify::allocation", () =>
+      this.animateReflow(stack),
+    );
+    stack.signals = [
+      [actor, allocated],
+      [container, reflowed],
+    ];
     return stack;
   }
 
@@ -755,6 +769,10 @@ export class NotificationStack {
     for (const [index, card] of pile.cards.entries())
       widget.addCard(this.createBin(card), index);
     widget.restacked = () => this.applyCardAppearances(pile);
+    // The lifecycle sounds the front card; the others waited in the queue.
+    for (const card of pile.cards) {
+      if (card.notification !== front) card.notification.playSound();
+    }
     const lifecycle = new BannerLifecycle(
       this.settingsManager,
       front,
@@ -775,11 +793,13 @@ export class NotificationStack {
     pile.lifecycle = lifecycle;
     this.setPosition(pile, configuration);
     pile.timeoutSettings = this.timeoutSettings(front, configuration);
-    actor.connect("notify::allocation", () => {
-      if (pile.stack) this.animateReflow(pile.stack);
-    });
-    actor.connect("notify::translation-x", () => this.clipPile(pile));
-    actor.connect("notify::translation-y", () => this.clipPile(pile));
+    pile.actorSignals = [
+      actor.connect("notify::allocation", () => {
+        if (pile.stack) this.animateReflow(pile.stack);
+      }),
+      actor.connect("notify::translation-x", () => this.clipPile(pile)),
+      actor.connect("notify::translation-y", () => this.clipPile(pile)),
+    ];
     this.queue = this.queue.filter((queued) => queued !== pile);
     this.place(pile, stack, configuration);
     this.applyAppearance(pile, configuration);
@@ -810,8 +830,9 @@ export class NotificationStack {
 
   private hiding(pile: Pile) {
     if (pile.removing) return true;
+    const dismissed = pile.lifecycle?.consumeDismissal() ?? false;
     if (pile.layout === "grouped" && pile.widget) {
-      if (pile.widget.expanded) {
+      if (pile.widget.expanded && !dismissed) {
         pile.widget.collapse();
         pile.lifecycle?.refreshTimeout();
         return false;
@@ -912,6 +933,12 @@ export class NotificationStack {
           message.add_style_pseudo_class(state);
       }
       if (previous.expanded) message.expand(false);
+      if (
+        Object.keys(STACK_SHADES).some((state) =>
+          message.has_style_pseudo_class(state),
+        )
+      )
+        hideStackedContent(message);
       bin.set_child(message);
       previous.destroy();
       card.headerHidden = false;
@@ -1021,9 +1048,22 @@ export class NotificationStack {
     pile.entrance = 0;
     if (pile.widget) pile.widget.restacked = null;
     pile.lifecycle?.dispose();
+    for (const signal of pile.actorSignals) pile.actor?.disconnect(signal);
+    pile.actorSignals = [];
     pile.slot?.destroy();
     if (pile.actor) Main.layoutManager.removeChrome(pile.actor);
     pile.actor?.destroy();
+    pile.widget = null;
+    pile.lifecycle = null;
+    pile.slot = null;
+    pile.actor = null;
+  }
+
+  private destroyStack(stack: Stack) {
+    for (const [actor, signal] of stack.signals) actor.disconnect(signal);
+    stack.signals = [];
+    Main.layoutManager.removeChrome(stack.actor);
+    stack.actor.destroy();
   }
 
   private releaseStack(stack: Stack) {
@@ -1031,8 +1071,7 @@ export class NotificationStack {
     for (const [id, candidate] of this.stacks) {
       if (candidate !== stack) continue;
       this.stacks.delete(id);
-      Main.layoutManager.removeChrome(stack.actor);
-      stack.actor.destroy();
+      this.destroyStack(stack);
       break;
     }
   }
@@ -1058,26 +1097,28 @@ export class NotificationStack {
     this.shellSignals = [];
     this.injectionManager.clear();
     this.reconnectSources();
-    const pending = this.queue.flatMap((pile) =>
-      pile.cards.map((card) => card.notification),
-    );
-    for (const card of this.cards.values()) {
-      for (const signal of card.signals) card.notification.disconnect(signal);
+    // Cards that never got a banner go back to the tray; shown transient
+    // ones expire as they would when the tray hides their banner.
+    const pending: MessageTray.Notification[] = [];
+    for (const card of [...this.cards.values()]) {
+      const { notification } = card;
+      const shown = notification.acknowledged;
+      this.releaseCard(card, !shown);
+      if (!shown && notification.source?.notifications.includes(notification))
+        pending.push(notification);
     }
-    this.cards.clear();
     const piles = [...this.piles];
     this.piles.clear();
     this.queue = [];
     for (const pile of piles) this.destroyPile(pile);
-    for (const stack of this.stacks.values()) {
-      Main.layoutManager.removeChrome(stack.actor);
-      stack.actor.destroy();
-    }
+    for (const stack of this.stacks.values()) this.destroyStack(stack);
     this.stacks.clear();
     this.setUnredirect(false);
-    this.tray._notificationQueue.push(
-      ...pending.filter((notification) => !notification.acknowledged),
+    const queue = this.tray._notificationQueue;
+    queue.push(
+      ...pending.filter((notification) => !queue.includes(notification)),
     );
+    queue.sort((first, second) => second.urgency - first.urgency);
     Main.messageTray.emit("queue-changed");
     this.tray._updateState();
   }

@@ -35,10 +35,6 @@ type Lifecycle = St.Widget &
     _onNotificationHoverChanged: () => void;
     _onNotificationLeftTimeout: () => void;
     _onIdleMonitorBecameActive: () => void;
-    _onNotificationKeyRelease: (
-      actor: St.Widget,
-      event: Clutter.Event,
-    ) => boolean;
     _expireNotification: () => void;
     _expandBanner: (automatic: boolean) => void;
     _ensureBannerFocused: () => void;
@@ -132,10 +128,15 @@ export class BannerLifecycle {
       NATIVE_LIFECYCLE._ensureBannerFocused.call(actor);
     this.signals = [
       actor.connect("notify::hover", () => actor._onNotificationHoverChanged()),
+      // The tray binds Escape on its class; this actor is a plain widget.
       actor.connect(
         "key-release-event",
-        (_actor: St.Widget, event: Clutter.Event) =>
-          NATIVE_LIFECYCLE._onNotificationKeyRelease.call(actor, actor, event),
+        (_actor: St.Widget, event: Clutter.Event) => {
+          if (event.get_key_symbol() !== Clutter.KEY_Escape)
+            return Clutter.EVENT_PROPAGATE;
+          actor._expireNotification();
+          return Clutter.EVENT_STOP;
+        },
       ),
     ];
   }
@@ -210,6 +211,13 @@ export class BannerLifecycle {
     this.actor._updateNotificationTimeout(0);
     this.actor._showNotificationCompleted();
     this.update();
+  }
+
+  /** Whether the user dismissed the front card (Escape); clears the request. */
+  consumeDismissal() {
+    const dismissed = this.actor._notificationExpired;
+    this.actor._notificationExpired = false;
+    return dismissed;
   }
 
   get notification() {
