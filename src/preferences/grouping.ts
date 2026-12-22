@@ -5,47 +5,37 @@ import {
   gettext as _,
   ngettext,
 } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
-import type {
-  GroupingField,
-  GroupingPattern,
-  GroupingRule,
-} from "../utils/settings.js";
-import { GROUP_KEY, SettingsManager } from "../utils/settings.js";
+import {
+  GROUPING_FIELDS,
+  GROUP_KEY,
+  type GroupingField,
+  type GroupingPattern,
+  type GroupingRule,
+  activeGroupingRules,
+  compileGroupingExpression,
+  normalizeAppName,
+  parseGroupingRules,
+} from "../utils/grouping.js";
+import { regexError, showRegexError } from "./regex.js";
 
-const FIELDS: GroupingField[] = ["title", "body"];
-
-type PatternState = {
-  error: string | null;
-  unnamed: boolean;
+type PatternRow = {
+  pattern: GroupingPattern;
+  row: Adw.ExpanderRow;
+  refresh: () => void;
 };
 
-function inspectPattern(pattern: string): PatternState {
-  if (!pattern) return { error: null, unnamed: false };
-  try {
-    const expression = new RegExp(pattern, "i");
-    const match = new RegExp(`(?:${expression.source})|`).exec("");
-    const groups: Record<string, string | undefined> | undefined =
-      match?.groups;
-    return {
-      error: null,
-      unnamed:
-        !!match &&
-        match.length > 1 &&
-        !(groups && Object.hasOwn(groups, GROUP_KEY)),
-    };
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : String(error),
-      unnamed: false,
-    };
-  }
+function inspectPattern(pattern: string) {
+  const error = regexError(pattern);
+  if (error) return { error, missingGroupKey: false };
+  const { captures, keyed } = compileGroupingExpression(pattern);
+  return { error: null, missingGroupKey: captures > 0 && !keyed };
 }
 
 function fieldLabel(field: GroupingField) {
   return field === "body" ? _("Body") : _("Title");
 }
 
-function installedApps() {
+export function installedApps() {
   const apps = new Map<string, Gio.AppInfo>();
   for (const app of Gio.AppInfo.get_all()) {
     const name = app.get_name();
@@ -65,6 +55,138 @@ function appIcon(app: Gio.AppInfo | undefined) {
   return image;
 }
 
+class GroupingPatternList {
+  readonly list = new Gtk.ListBox({
+    selection_mode: Gtk.SelectionMode.NONE,
+    css_classes: ["boxed-list"],
+  });
+  private readonly rows: PatternRow[] = [];
+
+  constructor(
+    private readonly rule: GroupingRule,
+    private readonly save: () => void,
+  ) {
+    for (const [index, pattern] of rule.patterns.entries())
+      this.append(pattern, index === 0);
+    this.refresh();
+  }
+
+  add() {
+    const pattern: GroupingPattern = { field: "title", pattern: "" };
+    this.rule.patterns.push(pattern);
+    this.save();
+    this.append(pattern, true);
+    this.refresh();
+  }
+
+  private refresh() {
+    for (const entry of this.rows) entry.refresh();
+  }
+
+  private move(entry: PatternRow, offset: number, button: Gtk.Button) {
+    const index = this.rows.indexOf(entry);
+    const target = index + offset;
+    if (index < 0 || !this.rows[target]) return;
+    this.rule.patterns.splice(index, 1);
+    this.rule.patterns.splice(target, 0, entry.pattern);
+    this.rows.splice(index, 1);
+    this.rows.splice(target, 0, entry);
+    this.list.remove(entry.row);
+    this.list.insert(entry.row, target);
+    this.save();
+    this.refresh();
+    button.grab_focus();
+  }
+
+  private remove(entry: PatternRow) {
+    const index = this.rows.indexOf(entry);
+    if (index < 0) return;
+    this.rule.patterns.splice(index, 1);
+    this.rows.splice(index, 1);
+    this.list.remove(entry.row);
+    this.save();
+    this.refresh();
+  }
+
+  private append(pattern: GroupingPattern, expanded: boolean) {
+    const row = new Adw.ExpanderRow({ use_markup: false, expanded });
+    const status = new Gtk.Image();
+    const up = new Gtk.Button({
+      icon_name: "go-up-symbolic",
+      tooltip_text: _("Move Up"),
+      css_classes: ["flat"],
+    });
+    const down = new Gtk.Button({
+      icon_name: "go-down-symbolic",
+      tooltip_text: _("Move Down"),
+      css_classes: ["flat"],
+    });
+    const remove = new Gtk.Button({
+      icon_name: "user-trash-symbolic",
+      tooltip_text: _("Remove Pattern"),
+      css_classes: ["flat"],
+    });
+    const actions = new Gtk.Box({ spacing: 6, valign: Gtk.Align.CENTER });
+    for (const widget of [status, up, down, remove]) actions.append(widget);
+    row.add_suffix(actions);
+
+    const fieldRow = new Adw.ComboRow({
+      title: _("Match In"),
+      model: Gtk.StringList.new(GROUPING_FIELDS.map(fieldLabel)),
+      selected: GROUPING_FIELDS.indexOf(pattern.field),
+    });
+    const patternRow = new Adw.EntryRow({ title: _("Pattern") });
+    patternRow.set_text(pattern.pattern);
+    row.add_row(fieldRow);
+    row.add_row(patternRow);
+
+    const entry: PatternRow = {
+      pattern,
+      row,
+      refresh: () => {
+        const index = this.rows.indexOf(entry);
+        row.set_title(
+          `${index + 1}. ${fieldLabel(pattern.field)} · ${
+            pattern.pattern.trim() ? pattern.pattern : _("whole text")
+          }`,
+        );
+        up.set_sensitive(index > 0);
+        down.set_sensitive(index < this.rows.length - 1);
+        const { error, missingGroupKey } = inspectPattern(pattern.pattern);
+        showRegexError(patternRow, error);
+        status.set_visible(!!error || missingGroupKey);
+        status.set_from_icon_name(
+          error ? "dialog-error-symbolic" : "dialog-warning-symbolic",
+        );
+        status.set_css_classes([error ? "error" : "warning"]);
+        status.set_tooltip_text(
+          error ??
+            _("No group named {key}; the whole match is used").replace(
+              "{key}",
+              GROUP_KEY,
+            ),
+        );
+      },
+    };
+    up.connect("clicked", () => this.move(entry, -1, up));
+    down.connect("clicked", () => this.move(entry, 1, down));
+    remove.connect("clicked", () => this.remove(entry));
+    fieldRow.connect("notify::selected", () => {
+      pattern.field = GROUPING_FIELDS[fieldRow.get_selected()] ?? "title";
+      this.save();
+      entry.refresh();
+    });
+    patternRow.connect("changed", () => {
+      pattern.pattern = patternRow.get_text();
+      this.save();
+      entry.refresh();
+    });
+
+    this.rows.push(entry);
+    this.list.append(row);
+  }
+}
+
 export class GroupingPage {
   readonly page = new Adw.PreferencesPage({
     title: _("Grouping"),
@@ -78,18 +200,17 @@ export class GroupingPage {
     selection_mode: Gtk.SelectionMode.NONE,
     css_classes: ["boxed-list"],
   });
-  private readonly apps = installedApps();
   private readonly rules: GroupingRule[];
+  private rows: Array<[GroupingRule, Adw.ActionRow]> = [];
 
   constructor(
     private readonly window: Adw.PreferencesWindow,
     private readonly settings: Gio.Settings,
+    private readonly apps: Gio.AppInfo[],
     grouped: boolean,
     onUseGrouped: () => void,
   ) {
-    this.rules = SettingsManager.parseGroupingRules(
-      settings.get_string("grouping"),
-    );
+    this.rules = parseGroupingRules(settings.get_string("grouping"));
     this.banner.connect("button-clicked", onUseGrouped);
     this.page.set_banner(this.banner);
     this.setGrouped(grouped);
@@ -125,38 +246,52 @@ export class GroupingPage {
   }
 
   private findApp(name: string) {
-    const normalized = name.trim().toLowerCase();
-    return this.apps.find((app) => app.get_name().toLowerCase() === normalized);
-  }
-
-  private isDuplicate(rule: GroupingRule) {
-    const name = rule.app.trim().toLowerCase();
-    const namesakes = this.rules.filter(
-      (candidate) => candidate.app.trim().toLowerCase() === name,
+    const app = normalizeAppName(name);
+    return this.apps.find(
+      (candidate) => normalizeAppName(candidate.get_name()) === app,
     );
-    const used =
-      namesakes.find((candidate) => candidate.enabled) ?? namesakes[0];
-    return used !== rule;
   }
 
-  private rebuildList() {
-    this.list.remove_all();
+  private duplicates() {
+    const active = activeGroupingRules(this.rules);
+    const first = new Map<string, GroupingRule>();
+    const duplicates = new Set<GroupingRule>();
     for (const rule of this.rules) {
+      const app = normalizeAppName(rule.app);
+      if (!app) continue;
+      if (!first.has(app)) first.set(app, rule);
+      if ((active.get(app) ?? first.get(app)) !== rule) duplicates.add(rule);
+    }
+    return duplicates;
+  }
+
+  private refreshRows() {
+    const duplicates = this.duplicates();
+    for (const [rule, row] of this.rows) {
       const count = ngettext(
         "%d pattern",
         "%d patterns",
         rule.patterns.length,
       ).replace("%d", String(rule.patterns.length));
-      const duplicate = this.isDuplicate(rule);
-      const row = new Adw.ActionRow({
-        title: rule.app || _("Unnamed Application"),
-        subtitle: duplicate
+      const duplicate = duplicates.has(rule);
+      row.set_subtitle(
+        duplicate
           ? `${count} · ${_("Listed more than once; the first enabled entry is used")}`
           : count,
+      );
+      if (duplicate) row.add_css_class("warning");
+      else row.remove_css_class("warning");
+    }
+  }
+
+  private rebuildList() {
+    this.list.remove_all();
+    this.rows = this.rules.map((rule) => {
+      const row = new Adw.ActionRow({
+        title: rule.app || _("Unnamed Application"),
         use_markup: false,
         activatable: true,
       });
-      if (duplicate) row.add_css_class("warning");
       row.add_prefix(appIcon(this.findApp(rule.app)));
       const toggle = new Gtk.Switch({
         active: rule.enabled,
@@ -165,13 +300,15 @@ export class GroupingPage {
       toggle.connect("notify::active", () => {
         rule.enabled = toggle.get_active();
         this.save();
-        this.rebuildList();
+        this.refreshRows();
       });
       row.add_suffix(toggle);
       row.add_suffix(new Gtk.Image({ icon_name: "go-next-symbolic" }));
       row.connect("activated", () => this.openDetail(rule));
       this.list.append(row);
-    }
+      return [rule, row];
+    });
+    this.refreshRows();
   }
 
   private addRule(app: string) {
@@ -192,6 +329,7 @@ export class GroupingPage {
     dialog.add_response("add", _("Add"));
     dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED);
     dialog.set_response_enabled("add", false);
+    dialog.set_default_response("add");
     dialog.set_close_response("cancel");
 
     const search = new Gtk.SearchEntry({
@@ -213,18 +351,18 @@ export class GroupingPage {
         dialog.close();
         this.addRule(app.get_name());
       });
-      names.set(row, app.get_name().toLowerCase());
+      names.set(row, normalizeAppName(app.get_name()));
       apps.append(row);
     }
     apps.set_filter_func(
       (row) =>
-        names.get(row)?.includes(search.get_text().trim().toLowerCase()) ??
-        false,
+        names.get(row)?.includes(normalizeAppName(search.get_text())) ?? false,
     );
     search.connect("search-changed", () => apps.invalidate_filter());
 
     const custom = new Adw.EntryRow({
       title: _("Name as shown on its notifications"),
+      activates_default: true,
     });
     custom.connect("changed", () =>
       dialog.set_response_enabled("add", !!custom.get_text().trim()),
@@ -267,7 +405,9 @@ export class GroupingPage {
 
   private openDetail(rule: GroupingRule) {
     const page = new Adw.PreferencesPage();
-    const expanded = new Set<GroupingPattern>(rule.patterns.slice(0, 1));
+    const navigationPage = new Adw.NavigationPage({
+      title: rule.app || _("Application"),
+    });
 
     const applicationGroup = new Adw.PreferencesGroup({
       title: _("Application"),
@@ -277,18 +417,16 @@ export class GroupingPage {
     const patternsGroup = new Adw.PreferencesGroup({
       title: _("Grouping Patterns"),
     });
-    const describe = () =>
+    const describe = () => {
+      const app = rule.app || _("this application");
       patternsGroup.set_description(
         _(
           'Tried top to bottom. The group named "{key}" gives the group key; without it, the whole match does. If none match, the notification joins the normal pile of {app}.',
         )
           .replace("{key}", GROUP_KEY)
-          .replace("{app}", rule.app || _("this application")),
+          .replace("{app}", () => app),
       );
-
-    const navigationPage = new Adw.NavigationPage({
-      title: rule.app || _("Application"),
-    });
+    };
 
     const nameRow = new Adw.EntryRow({ title: _("Name") });
     nameRow.set_text(rule.app);
@@ -311,109 +449,9 @@ export class GroupingPage {
     applicationGroup.add(enabledRow);
 
     describe();
+    const patterns = new GroupingPatternList(rule, () => this.save());
+    patternsGroup.add(patterns.list);
     page.add(patternsGroup);
-    const patternsList = new Gtk.ListBox({
-      selection_mode: Gtk.SelectionMode.NONE,
-      css_classes: ["boxed-list"],
-    });
-    patternsGroup.add(patternsList);
-
-    const move = (index: number, offset: number) => {
-      const [pattern] = rule.patterns.splice(index, 1);
-      rule.patterns.splice(index + offset, 0, pattern);
-      this.save();
-      rebuildPatterns();
-    };
-
-    const rebuildPatterns = () => {
-      patternsList.remove_all();
-      for (const [index, pattern] of rule.patterns.entries()) {
-        const row = new Adw.ExpanderRow({
-          use_markup: false,
-          expanded: expanded.has(pattern),
-        });
-        row.connect("notify::expanded", () => {
-          if (row.get_expanded()) expanded.add(pattern);
-          else expanded.delete(pattern);
-        });
-
-        const warning = new Gtk.Image({
-          icon_name: "dialog-warning-symbolic",
-          tooltip_text: _(
-            "No group named {key}; the whole match is used",
-          ).replace("{key}", GROUP_KEY),
-          css_classes: ["warning"],
-        });
-        const actions = new Gtk.Box({ spacing: 6, valign: Gtk.Align.CENTER });
-        actions.append(warning);
-        for (const [icon, label, offset] of [
-          ["go-up-symbolic", _("Move Up"), -1],
-          ["go-down-symbolic", _("Move Down"), 1],
-        ] as const) {
-          const button = new Gtk.Button({
-            icon_name: icon,
-            tooltip_text: label,
-            css_classes: ["flat"],
-            valign: Gtk.Align.CENTER,
-            sensitive: rule.patterns[index + offset] !== undefined,
-          });
-          button.connect("clicked", () => move(index, offset));
-          actions.append(button);
-        }
-        const remove = new Gtk.Button({
-          icon_name: "user-trash-symbolic",
-          tooltip_text: _("Remove Pattern"),
-          css_classes: ["flat"],
-          valign: Gtk.Align.CENTER,
-        });
-        remove.connect("clicked", () => {
-          rule.patterns.splice(index, 1);
-          expanded.delete(pattern);
-          this.save();
-          rebuildPatterns();
-        });
-        actions.append(remove);
-        row.add_suffix(actions);
-
-        const fieldRow = new Adw.ComboRow({
-          title: _("Match In"),
-          model: Gtk.StringList.new(FIELDS.map(fieldLabel)),
-          selected: FIELDS.indexOf(pattern.field),
-        });
-        const patternRow = new Adw.EntryRow({ title: _("Pattern") });
-        patternRow.set_text(pattern.pattern);
-
-        const refresh = () => {
-          row.set_title(
-            `${index + 1}. ${fieldLabel(pattern.field)} · ${
-              pattern.pattern || _("whole text")
-            }`,
-          );
-          const state = inspectPattern(pattern.pattern);
-          for (const widget of [row, patternRow]) {
-            if (state.error) widget.add_css_class("error");
-            else widget.remove_css_class("error");
-            widget.set_tooltip_text(state.error);
-          }
-          warning.set_visible(state.unnamed);
-        };
-        fieldRow.connect("notify::selected", () => {
-          pattern.field = FIELDS[fieldRow.get_selected()] ?? "title";
-          this.save();
-          refresh();
-        });
-        patternRow.connect("changed", () => {
-          pattern.pattern = patternRow.get_text();
-          this.save();
-          refresh();
-        });
-        refresh();
-        row.add_row(fieldRow);
-        row.add_row(patternRow);
-        patternsList.append(row);
-      }
-    };
-    rebuildPatterns();
 
     const addGroup = new Adw.PreferencesGroup();
     const addButton = new Gtk.Button({
@@ -421,13 +459,7 @@ export class GroupingPage {
       css_classes: ["suggested-action"],
       margin_top: 6,
     });
-    addButton.connect("clicked", () => {
-      const pattern: GroupingPattern = { field: "title", pattern: "" };
-      rule.patterns.push(pattern);
-      expanded.add(pattern);
-      this.save();
-      rebuildPatterns();
-    });
+    addButton.connect("clicked", () => patterns.add());
     addGroup.add(addButton);
     page.add(addGroup);
 
@@ -437,7 +469,8 @@ export class GroupingPage {
       css_classes: ["destructive-action"],
     });
     deleteButton.connect("clicked", () => {
-      this.rules.splice(this.rules.indexOf(rule), 1);
+      const index = this.rules.indexOf(rule);
+      if (index >= 0) this.rules.splice(index, 1);
       this.save();
       this.window.pop_subpage();
     });

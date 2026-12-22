@@ -72,7 +72,7 @@ type Pile = {
   source: MessageTray.Source | null;
   layout: StackLayout;
   key: string;
-  group: string | null;
+  groupKey: string | null;
   cards: Card[];
   widget: NotificationPile | null;
   actor: PileActor | null;
@@ -326,7 +326,7 @@ export class NotificationStack {
     const configuration = this.configuration(notification);
     const layout = configuration.stacking.layout;
     const key = this.stackKey(configuration);
-    const group =
+    const groupKey =
       layout === "grouped"
         ? this.settingsManager.getGroupKeyFor(
             notification.source?.title ?? "",
@@ -342,9 +342,9 @@ export class NotificationStack {
             !candidate.removing &&
             candidate.source === notification.source &&
             candidate.key === key &&
-            candidate.group === group,
+            candidate.groupKey === groupKey,
         )) ||
-      this.createPile(notification.source, layout, key, group);
+      this.createPile(notification.source, layout, key, groupKey);
     const card: Card = {
       notification,
       pile,
@@ -375,13 +375,13 @@ export class NotificationStack {
     source: MessageTray.Source | null,
     layout: StackLayout,
     key: string,
-    group: string | null,
+    groupKey: string | null,
   ) {
     const pile: Pile = {
       source,
       layout,
       key,
-      group,
+      groupKey,
       cards: [],
       widget: null,
       actor: null,

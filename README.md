@@ -82,8 +82,9 @@ globally or in a pattern override.
 
 The **Grouping** tab lists apps whose banners get one pile per *group key*
 instead of one pile per app, such as one pile per chat or per mail account.
-Rules only apply while the layout is Grouped; the tab offers to switch the
-layout when it is not.
+Rules only apply to notifications whose layout is Grouped. When neither the
+global settings nor an enabled pattern override use it, the tab offers to
+switch the global layout.
 
 - Apps are matched by the name shown on their notifications, ignoring case.
   Pick one from the installed apps or type the name, for example for
@@ -93,8 +94,8 @@ layout when it is not.
   or the body with a case-insensitive regular expression. The text captured by
   the group named `group_key` becomes the key, for example
   `^(?<group_key>.+?)( \(\d+ messages?\))?$` turns `Alex (3 messages)` into
-  `Alex`. Without that group, the whole match is the key, and an empty pattern
-  takes the whole title or body
+  `Alex`. Without that group, the whole match is the key, and an empty or blank
+  pattern takes the whole title or body
 - Keys are trimmed and case-sensitive. A notification whose patterns all fail
   or capture nothing joins the app's normal pile
 - A card keeps its pile when the app later updates its title or body, and rule

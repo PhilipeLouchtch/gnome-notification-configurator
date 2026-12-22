@@ -64,7 +64,8 @@ notifications and not to others.
   - **Pattern:** a regular expression, matched ignoring case like the pattern
     matchers. The group key is the text captured by the
     group named `group_key`, written `(?<group_key>…)`. Without that group, the
-    whole match is the key. An empty pattern takes the whole title or body.
+    whole match is the key. An empty or blank pattern takes the whole title or
+    body.
 - **Only the named group counts.** Other groups, named or not, are ignored, so
   a pattern can use groups for optional parts (such as an unread count) without
   changing which text becomes the key. Adding, removing or reordering those
@@ -72,8 +73,9 @@ notifications and not to others.
 - **No match means the app's normal pile.** A notification that doesn't fit the
   patterns (for example "Telegram is updating") joins the app's ordinary pile
   instead of creating a pile of its own.
-- **Rules only apply while the layout is Grouped.** List layout has no piles, so
-  the tab says so and offers to switch the layout.
+- **Rules only apply while the layout is Grouped.** List layout has no piles.
+  When neither the global settings nor an enabled pattern override use the
+  Grouped layout, the tab says so and offers to switch the global layout.
 
 ### Stored settings
 

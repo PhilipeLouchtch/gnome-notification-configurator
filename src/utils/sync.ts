@@ -1,7 +1,11 @@
+import {
+  GROUPING_FIELDS,
+  type GroupingRule,
+  normalizeGroupingRule,
+} from "./grouping.js";
 import type {
   Configuration,
   GlobalConfiguration,
-  GroupingRule,
   PatternConfiguration,
 } from "./settings.js";
 import { SettingsManager } from "./settings.js";
@@ -131,7 +135,7 @@ function parseFields(
   return fields;
 }
 
-function parseGroupingRule(candidate: unknown): GroupingRule {
+function validateGroupingRule(candidate: unknown): GroupingRule {
   if (
     !isObject(candidate) ||
     typeof candidate.app !== "string" ||
@@ -143,14 +147,14 @@ function parseGroupingRule(candidate: unknown): GroupingRule {
     !candidate.patterns.every(
       (pattern) =>
         isObject(pattern) &&
-        (pattern.field === "title" || pattern.field === "body") &&
+        GROUPING_FIELDS.some((field) => field === pattern.field) &&
         typeof pattern.pattern === "string" &&
         Object.keys(pattern).length === 2,
     )
   ) {
     throw new Error("Invalid grouping rule.");
   }
-  return SettingsManager.normalizeGroupingRule(candidate);
+  return normalizeGroupingRule(candidate);
 }
 
 export function parseConfigurationImport(
@@ -197,7 +201,7 @@ export function parseConfigurationImport(
         SettingsManager.defaultPatternConfiguration(),
       );
     }),
-    grouping: (candidate.grouping ?? []).map(parseGroupingRule),
+    grouping: (candidate.grouping ?? []).map(validateGroupingRule),
   };
 }
 

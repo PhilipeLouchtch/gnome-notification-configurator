@@ -3,6 +3,7 @@ import GLib from "gi://GLib";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
+import { normalizeAppName, parseGroupingRules } from "../utils/grouping.js";
 import { SettingsManager } from "../utils/settings.js";
 import type { ConfigurationImport, ImportEntry } from "../utils/sync.js";
 import {
@@ -70,9 +71,7 @@ export function buildSyncPage(
                 patterns: SettingsManager.parsePatternConfigurations(
                   settings.get_string("patterns"),
                 ),
-                grouping: SettingsManager.parseGroupingRules(
-                  settings.get_string("grouping"),
-                ),
+                grouping: parseGroupingRules(settings.get_string("grouping")),
               },
               null,
               2,
@@ -185,16 +184,18 @@ function showImportDialog(
   const previousGrouping = settings.get_string("grouping");
   const global = SettingsManager.parseGlobalConfiguration(previousGlobal);
   const patterns = SettingsManager.parsePatternConfigurations(previousPatterns);
-  const grouping = SettingsManager.parseGroupingRules(previousGrouping);
+  const grouping = parseGroupingRules(previousGrouping);
   const entries: ImportEntry[] = [];
-  const groupingEntries = configuration.grouping.map((rule) => ({
-    rule,
-    index: grouping.findIndex(
-      (existing) =>
-        existing.app.trim().toLowerCase() === rule.app.trim().toLowerCase(),
-    ),
-    selected: true,
-  }));
+  const matchedRules = new Set<number>();
+  const groupingEntries = configuration.grouping.map((rule) => {
+    const index = grouping.findIndex(
+      (existing, existingIndex) =>
+        !matchedRules.has(existingIndex) &&
+        normalizeAppName(existing.app) === normalizeAppName(rule.app),
+    );
+    if (index >= 0) matchedRules.add(index);
+    return { rule, index, selected: true };
+  });
   const anySelected = () =>
     [...entries, ...groupingEntries].some((entry) => entry.selected);
   if (configuration.global)
@@ -252,12 +253,30 @@ function showImportDialog(
     margin_end: 3,
   });
   const labels = configurationLabels();
-  for (const entry of entries) {
+  const addCard = (
+    row: Adw.ActionRow | Adw.ExpanderRow,
+    title: string,
+    onToggled: (selected: boolean) => void,
+  ) => {
     const checkbox = new Gtk.CheckButton({
       active: true,
       valign: Gtk.Align.CENTER,
-      tooltip_text: `${_("Import")}: ${entry.title}`,
+      tooltip_text: `${_("Import")}: ${title}`,
     });
+    checkbox.connect("toggled", () => {
+      onToggled(checkbox.get_active());
+      dialog.set_response_enabled("import", anySelected());
+    });
+    row.add_prefix(checkbox);
+    const card = new Gtk.ListBox({
+      selection_mode: Gtk.SelectionMode.NONE,
+      css_classes: ["boxed-list"],
+    });
+    card.append(row);
+    entryCards.append(card);
+    return checkbox;
+  };
+  for (const entry of entries) {
     const subtitle =
       entry.patternIndex === null
         ? _("Import global settings")
@@ -279,7 +298,6 @@ function showImportDialog(
       use_markup: false,
       enable_expansion: entry.conflicts.size > 0,
     });
-    row.add_prefix(checkbox);
     for (const [path, current] of entry.conflicts) {
       const conflict = new Adw.ActionRow({
         title: labels.get(path) ?? _("Setting"),
@@ -299,43 +317,26 @@ function showImportDialog(
       conflict.set_activatable_widget(replace);
       row.add_row(conflict);
     }
-    checkbox.connect("toggled", () => {
-      entry.selected = checkbox.get_active();
-      row.set_enable_expansion(entry.selected && entry.conflicts.size > 0);
-      dialog.set_response_enabled("import", anySelected());
+    addCard(row, entry.title, (selected) => {
+      entry.selected = selected;
+      row.set_enable_expansion(selected && entry.conflicts.size > 0);
     });
-    const card = new Gtk.ListBox({
-      selection_mode: Gtk.SelectionMode.NONE,
-      css_classes: ["boxed-list"],
-    });
-    card.append(row);
-    entryCards.append(card);
   }
   for (const entry of groupingEntries) {
-    const checkbox = new Gtk.CheckButton({
-      active: true,
-      valign: Gtk.Align.CENTER,
-    });
+    const title = entry.rule.app || _("Unnamed Application");
     const row = new Adw.ActionRow({
-      title: entry.rule.app || _("Unnamed Application"),
+      title,
       subtitle:
         entry.index >= 0
           ? _("Replaces an existing grouping rule")
           : _("Add as a new grouping rule"),
       use_markup: false,
     });
-    row.add_prefix(checkbox);
-    row.set_activatable_widget(checkbox);
-    checkbox.connect("toggled", () => {
-      entry.selected = checkbox.get_active();
-      dialog.set_response_enabled("import", anySelected());
-    });
-    const card = new Gtk.ListBox({
-      selection_mode: Gtk.SelectionMode.NONE,
-      css_classes: ["boxed-list"],
-    });
-    card.append(row);
-    entryCards.append(card);
+    row.set_activatable_widget(
+      addCard(row, title, (selected) => {
+        entry.selected = selected;
+      }),
+    );
   }
   dialog.set_response_enabled("import", anySelected());
   dialog.set_extra_child(
