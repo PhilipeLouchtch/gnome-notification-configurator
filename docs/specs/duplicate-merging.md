@@ -124,32 +124,6 @@ layout, while merging joins banners of different applications in any layout.
 - The list, dialog and pattern editor mostly exist in `GroupingPage`. The shared
   parts should be extracted and reused, not copied.
 
-### App name cleanup
-
-A new switch on the **Global** tab, under General:
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ Clean Up App Names                                                   [on]    │
-│ Remove packaging labels such as "(Flatpak)" and "(Snap)"                     │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-- It removes `Flatpak` or `Snap` in round or square brackets at the end of a name,
-  and a leading `snap.`, ignoring case. If nothing would be left, the name is
-  kept.
-- **Other brackets stay.** "Google Chrome (beta)" and "Google Chrome (Work)" are
-  real names.
-- The clean name is shown in banners and in the notification center, and is used
-  wherever settings refer to an app.
-- **Existing rules keep working.** Names in the Grouping and Duplicates lists are
-  cleaned before they are compared. An app name matcher in Patterns matches if it
-  fits either the original or the clean name.
-
-Such labels are rare in practice, so this is a safeguard. It does not make
-different product names equal: Brave is "Brave Web Browser" as a regular package
-and "Brave" as a Flatpak, and needs an entry for each.
-
 ### Stored settings
 
 The switches belong to the global configuration:
@@ -174,9 +148,6 @@ Array<{
   body: string[];
 }>;
 ```
-
-Name cleanup is `cleanAppNames: boolean` in the global configuration, default
-true.
 
 If an app is listed twice, the first entry is used and the tab marks the other,
 whatever their Merge switches say. Import and export include the list. A file
@@ -428,8 +399,8 @@ declaration beside it.
 | New occurrence store | Hashing, cache, expiry timer |
 | New source tray widget | Icons, label, count and hover |
 | `NotificationDaemonManager` | Passes on the sender's D-Bus connection from the Notify call |
-| `SettingsManager` | New settings, extraction, opt-out lookup, name cleanup |
-| Settings window | Duplicates tab, with parts shared with Grouping; Clean Up App Names |
+| `SettingsManager` | New settings, extraction, opt-out lookup |
+| Settings window | Duplicates tab, with parts shared with Grouping |
 | Import and export | The new application list |
 | `scripts/cli` | Vendoring `quick-lru` |
 
@@ -475,7 +446,6 @@ tested.
 - **Portal:** Chromium-based browsers use the normal service on GNOME, also as a
   Flatpak. Firefox uses the portal in Flatpak and Snap and then sends plain text
   without markup. Line breaks survive in both.
-- **Packaging labels:** none of the 4,895 names in Flathub's catalogue has one.
 - **Urgency:** for notifications that ask to stay on screen, Chrome sends critical
   urgency and Firefox sends none, so copies of one event can differ.
 - **Shexli** reports nothing new with `quick-lru` 8.0.0 in `dist/vendor`.
@@ -491,4 +461,3 @@ tested.
 5. **Clearing:** dismissing or opening a merged banner clears every copy.
 6. **Timer:** joining copies don't restart it unless Restart Timer is on.
 7. **Memory:** 30 seconds from the first copy, stored as keyed hashes.
-8. **App names:** packaging labels are removed by a global switch, on by default.
