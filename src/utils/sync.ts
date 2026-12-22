@@ -1,3 +1,8 @@
+import {
+  GROUPING_FIELDS,
+  type GroupingRule,
+  normalizeGroupingRule,
+} from "./grouping.js";
 import type {
   Configuration,
   GlobalConfiguration,
@@ -10,6 +15,7 @@ export type ConfigurationFields = Map<string, Setting>;
 export type ConfigurationImport = {
   global: ConfigurationFields | null;
   patterns: ConfigurationFields[];
+  grouping: GroupingRule[];
 };
 export type ImportEntry = {
   title: string;
@@ -129,6 +135,28 @@ function parseFields(
   return fields;
 }
 
+function validateGroupingRule(candidate: unknown): GroupingRule {
+  if (
+    !isObject(candidate) ||
+    typeof candidate.app !== "string" ||
+    typeof candidate.enabled !== "boolean" ||
+    !Array.isArray(candidate.patterns) ||
+    Object.keys(candidate).some(
+      (key) => !["app", "enabled", "patterns"].includes(key),
+    ) ||
+    !candidate.patterns.every(
+      (pattern) =>
+        isObject(pattern) &&
+        GROUPING_FIELDS.some((field) => field === pattern.field) &&
+        typeof pattern.pattern === "string" &&
+        Object.keys(pattern).length === 2,
+    )
+  ) {
+    throw new Error("Invalid grouping rule.");
+  }
+  return normalizeGroupingRule(candidate);
+}
+
 export function parseConfigurationImport(
   contents: string,
 ): ConfigurationImport {
@@ -136,8 +164,9 @@ export function parseConfigurationImport(
   if (
     !isObject(candidate) ||
     candidate.version !== 1 ||
-    (!Object.hasOwn(candidate, "global") &&
-      !Object.hasOwn(candidate, "patterns"))
+    !["global", "patterns", "grouping"].some((key) =>
+      Object.hasOwn(candidate, key),
+    )
   ) {
     throw new Error(
       "Unsupported configuration file. Select a version 1 configuration export.",
@@ -145,6 +174,9 @@ export function parseConfigurationImport(
   }
   if (candidate.patterns !== undefined && !Array.isArray(candidate.patterns)) {
     throw new Error("Expected a list of patterns.");
+  }
+  if (candidate.grouping !== undefined && !Array.isArray(candidate.grouping)) {
+    throw new Error("Expected a list of grouping rules.");
   }
   return {
     global:
@@ -169,6 +201,7 @@ export function parseConfigurationImport(
         SettingsManager.defaultPatternConfiguration(),
       );
     }),
+    grouping: (candidate.grouping ?? []).map(validateGroupingRule),
   };
 }
 

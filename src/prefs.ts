@@ -9,6 +9,7 @@ import {
 } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
 import { migrateRegexSchema } from "./migrations/regex.js";
+import { GroupingPage, installedApps } from "./preferences/grouping.js";
 import { createMonitorRow } from "./preferences/monitors.js";
 import {
   addMediaPlayerGroup,
@@ -17,6 +18,7 @@ import {
 import { notificationPreview } from "./preferences/notification-preview.js";
 import { createSoundPicker } from "./preferences/notification-sound.js";
 import { createSvgPreview } from "./preferences/preview.js";
+import { regexError, showRegexError } from "./preferences/regex.js";
 import { SectionedPreferences } from "./preferences/sections.js";
 import { buildSyncPage } from "./preferences/sync.js";
 import type { NotificationTheme } from "./utils/constants.js";
@@ -130,47 +132,73 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
 
     window.set_default_size(1000, 740);
 
-    let globalPage = new SectionedPreferences({
-      title: _("Global"),
-      icon_name: "preferences-system-symbolic",
-    });
-    window.add(globalPage.page);
-    this.buildGlobalPage(globalPage);
+    const apps = installedApps();
+    const createGlobalPage = () => {
+      const page = new SectionedPreferences({
+        title: _("Global"),
+        icon_name: "preferences-system-symbolic",
+      });
+      this.buildGlobalPage(page);
+      return page;
+    };
+    const createGroupingPage = () =>
+      new GroupingPage(window, this.settings, apps, this.grouped(), () => {
+        this.globalConfig.stacking.layout = "grouped";
+        this.saveGlobal();
+        rebuild(groupingPage);
+        window.set_visible_page(groupingPage.page);
+      });
 
     const patternsPage = new Adw.PreferencesPage({
       title: _("Patterns"),
       icon_name: "view-list-symbolic",
     });
-    window.add(patternsPage);
     this.buildPatternsPage(window, patternsPage);
-
+    let globalPage = createGlobalPage();
+    let groupingPage = createGroupingPage();
     let notificationCenterPage = this.buildNotificationCenterPage();
-    window.add(notificationCenterPage.page);
-
     const syncPage = buildSyncPage(window, this.settings, () => {
       this.loadData();
-      window.remove(globalPage.page);
-      globalPage = new SectionedPreferences({
-        title: _("Global"),
-        icon_name: "preferences-system-symbolic",
-      });
-      window.remove(patternsPage);
-      window.remove(notificationCenterPage.page);
-      notificationCenterPage = this.buildNotificationCenterPage();
-      window.remove(syncPage);
-      window.add(globalPage.page);
-      window.add(patternsPage);
-      window.add(notificationCenterPage.page);
-      window.add(syncPage);
-      this.buildGlobalPage(globalPage);
-      this.rebuildPatternsList(window);
+      rebuild(createGroupingPage());
       window.set_visible_page(syncPage);
     });
-    window.add(syncPage);
+
+    const pages = () => [
+      globalPage.page,
+      patternsPage,
+      groupingPage.page,
+      notificationCenterPage.page,
+      syncPage,
+    ];
+    const rebuild = (grouping: GroupingPage) => {
+      for (const page of pages()) window.remove(page);
+      globalPage = createGlobalPage();
+      groupingPage = grouping;
+      notificationCenterPage = this.buildNotificationCenterPage();
+      for (const page of pages()) window.add(page);
+      this.rebuildPatternsList(window);
+    };
+    for (const page of pages()) window.add(page);
+
+    const layoutSignals = ["global", "patterns"].map((key) =>
+      this.settings.connect(`changed::${key}`, () =>
+        groupingPage.setGrouped(this.grouped()),
+      ),
+    );
 
     window.connect("close-request", () => {
+      for (const signal of layoutSignals) this.settings.disconnect(signal);
       this.monitors.dispose();
     });
+  }
+
+  private grouped() {
+    return [
+      this.globalConfig,
+      ...this.patterns.filter(
+        (pattern) => pattern.enabled && pattern.overrides.stacking,
+      ),
+    ].some((configuration) => configuration.stacking.layout === "grouped");
   }
 
   private loadData() {
@@ -886,13 +914,13 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       maximumVisibleRow.set_visible(active);
       maximumVisibleRow.set_title(
         grouped
-          ? _("Maximum Visible Apps")
+          ? _("Maximum Visible Piles")
           : _("Maximum Visible Notifications"),
       );
       maximumVisibleRow.set_subtitle(
         grouped
           ? _(
-              "Number of app piles shown side by side; additional apps wait for a free space",
+              "Number of piles shown side by side; additional piles wait for a free space",
             )
           : _(
               "1 shows notifications one at a time; additional notifications wait for a free space",
@@ -1542,23 +1570,10 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
     row.connect("changed", () => {
       const text = row.get_text();
       onChanged(text);
-      this.validateRegexRow(row, text);
+      showRegexError(row, regexError(text));
     });
-    this.validateRegexRow(row, initialValue);
+    showRegexError(row, regexError(initialValue));
     return row;
-  }
-
-  private validateRegexRow(row: Adw.EntryRow, pattern: string) {
-    if (!pattern.trim()) {
-      row.remove_css_class("error");
-      return;
-    }
-    try {
-      new RegExp(pattern, "i");
-      row.remove_css_class("error");
-    } catch {
-      row.add_css_class("error");
-    }
   }
 
   private addTestSection(page: SectionedPreferences) {

@@ -7,6 +7,12 @@ import {
   DEFAULT_THEME,
 } from "./constants.js";
 import { TypedEventEmitter } from "./event-emitter.js";
+import {
+  type GroupingPatterns,
+  compileGroupingRules,
+  parseGroupingRules,
+  resolveGroupKey,
+} from "./grouping.js";
 import type {
   IconsOnOpen,
   IndicatorFormat,
@@ -198,6 +204,7 @@ export class SettingsManager {
   private _globalConfiguration: GlobalConfiguration =
     SettingsManager.defaultGlobalConfiguration();
   private _patterns: PatternConfiguration[] = [];
+  private grouping: GroupingPatterns = new Map();
 
   events = new TypedEventEmitter<SettingsEvents>();
 
@@ -545,6 +552,10 @@ export class SettingsManager {
     return null;
   }
 
+  getGroupKeyFor(source: string, title: string, body: string): string | null {
+    return resolveGroupKey(this.grouping, source, title, body);
+  }
+
   getConfigurationFor(
     source: MatchableText,
     title: MatchableText,
@@ -618,7 +629,14 @@ export class SettingsManager {
     return configuration.notificationCenter.disableGrouping;
   }
 
+  private loadGrouping() {
+    this.grouping = compileGroupingRules(
+      parseGroupingRules(this.settings.get_string("grouping")),
+    );
+  }
+
   private load() {
+    this.loadGrouping();
     this._globalConfiguration = SettingsManager.parseGlobalConfiguration(
       this.settings.get_string("global"),
     );
@@ -657,6 +675,9 @@ export class SettingsManager {
         this.settings.connect(`changed::${key}`, reload),
       );
     }
+    this.settingSignals.push(
+      this.settings.connect("changed::grouping", () => this.loadGrouping()),
+    );
   }
 
   static parseGlobalConfiguration(value: string): GlobalConfiguration {
