@@ -18,8 +18,12 @@ export class EventMemory {
   }
 
   find(hash: string) {
-    const unexpired = new Set(this.entries.keys());
-    return unexpired.has(hash) ? this.entries.get(hash) : undefined;
+    this.removeExpired();
+    return this.entries.get(hash);
+  }
+
+  private removeExpired() {
+    for (const hash of [...this.entries.keys()]) this.entries.has(hash);
   }
 
   clear() {

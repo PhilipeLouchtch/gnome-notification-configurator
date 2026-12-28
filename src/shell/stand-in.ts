@@ -111,9 +111,9 @@ export const StandIn = GObject.registerClass(
 
     changeUrgency(urgency: Urgency) {
       if (this.urgency === urgency) return;
-      const { datetime } = this;
+      const datetime = this.datetime.add_seconds(0);
       this.urgency = urgency;
-      this.datetime = datetime;
+      if (datetime) this.datetime = datetime;
     }
 
     open(notification: Notification) {
@@ -138,8 +138,8 @@ export const StandIn = GObject.registerClass(
 
 export type StandIn = InstanceType<typeof StandIn>;
 
-export function settingsApp(notification: Notification | null) {
+export function settingsApp(notification: Notification) {
   return notification instanceof StandIn
     ? notification.firstApp
-    : (notification?.source?.title ?? "");
+    : (notification.source?.title ?? "");
 }

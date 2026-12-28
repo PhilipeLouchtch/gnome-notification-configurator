@@ -1,20 +1,20 @@
 import GLib from "gi://GLib";
-import { InjectionManager } from "resource:///org/gnome/shell/extensions/extension.js";
-import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import {
-  Action,
-  type MessageTrayProto,
-  Notification,
+  type Notification,
   NotificationDestroyedReason,
   type Source,
+  Urgency,
 } from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { StandIn } from "../../shell/stand-in.js";
 import type { SettingsManager } from "../../utils/settings.js";
+import { neverTimesOut, ownUrgency } from "../source/urgency.js";
 import { NotificationEvent, appOf } from "./event.js";
 import { EventMemory } from "./memory.js";
 import { TextHasher } from "./text.js";
+import { NotificationWatcher } from "./watcher.js";
 
 export type EventBanners = {
+  readonly isCenterOpen: boolean;
   mayInterrupt: (notification: Notification) => boolean;
   hasCard: (notification: Notification) => boolean;
   request: (notification: Notification) => void;
@@ -28,7 +28,6 @@ export type EventBanners = {
 type Attachment = {
   event: NotificationEvent;
   text: string;
-  signals: Array<[Notification | Source, number]>;
 };
 
 function rawText({ title, body, useBodyMarkup }: Notification) {
@@ -36,7 +35,7 @@ function rawText({ title, body, useBodyMarkup }: Notification) {
 }
 
 export class EventManager {
-  private injectionManager = new InjectionManager();
+  private watcher: NotificationWatcher;
   private hasher: TextHasher;
   private memory = new EventMemory();
   private events: NotificationEvent[] = [];
@@ -53,7 +52,36 @@ export class EventManager {
     this.settingsListener = settingsManager.events.on("stackingChanged", () => {
       if (!settingsManager.mergingEnabled) this.memory.clear();
     });
-    this.watchEndings();
+    this.watcher = new NotificationWatcher({
+      opened: (notification) => {
+        const event = this.eventUpFor(notification);
+        if (event) this.opened(event, notification);
+      },
+      dismissed: (notification) => {
+        const event = this.eventUpFor(notification);
+        if (event) this.dismissed(event, notification);
+        this.forget(notification);
+      },
+      withdrawn: (notification) => {
+        const event = this.eventUpFor(notification);
+        if (event) this.withdrawn(event, notification);
+        this.forget(notification);
+      },
+      edited: (notification) => {
+        if (this.pending.has(notification)) return;
+        this.pending.set(notification, { requested: false });
+        this.schedule();
+      },
+      seen: (notification) => {
+        const event = this.eventUpFor(notification);
+        if (event && !this.pending.has(notification))
+          event.standIn.acknowledged = true;
+      },
+      appChanged: (notification) => {
+        const event = this.eventUpFor(notification);
+        event?.standIn.follow(event.attached);
+      },
+    });
   }
 
   receive(notification: Notification) {
@@ -65,8 +93,13 @@ export class EventManager {
     this.pending.delete(notification);
   }
 
+  private eventUpFor(notification: Notification) {
+    const event = this.attachments.get(notification)?.event;
+    return event?.isUp ? event : undefined;
+  }
+
   isAttached(notification: Notification) {
-    return !!this.attachments.get(notification)?.event.isUp;
+    return !!this.eventUpFor(notification);
   }
 
   get unidentified() {
@@ -80,46 +113,7 @@ export class EventManager {
   }
 
   isKept(notification: Notification) {
-    return !!this.attachments.get(notification)?.event.isKept;
-  }
-
-  private watchEndings() {
-    const manager = this;
-    this.injectionManager.overrideMethod(
-      Notification.prototype,
-      "activate",
-      (original) =>
-        function (this: Notification) {
-          manager.opened(this);
-          original.call(this);
-        },
-    );
-    this.injectionManager.overrideMethod(
-      Notification.prototype,
-      "destroy",
-      (original) =>
-        function (this: Notification, reason) {
-          manager.destroying(
-            this,
-            reason ?? NotificationDestroyedReason.DISMISSED,
-          );
-          original.call(this, reason);
-        },
-    );
-    this.injectionManager.overrideMethod(
-      Action.prototype,
-      "activate",
-      (original) =>
-        function (this: Action) {
-          for (const notification of manager.attachments.keys()) {
-            if (!notification.resident && notification.actions.includes(this)) {
-              manager.opened(notification);
-              break;
-            }
-          }
-          original.call(this);
-        },
-    );
+    return !!this.eventUpFor(notification)?.isKept;
   }
 
   private schedule() {
@@ -128,8 +122,8 @@ export class EventManager {
       this.pendingIdle = 0;
       for (const [notification, { requested }] of this.pending) {
         this.pending.delete(notification);
-        const event = this.attachments.get(notification)?.event;
-        if (event?.isUp) this.edited(event, notification, requested);
+        const event = this.eventUpFor(notification);
+        if (event) this.edited(event, notification, requested);
         else this.arrived(notification);
       }
       return GLib.SOURCE_REMOVE;
@@ -141,15 +135,11 @@ export class EventManager {
   }
 
   private arrived(notification: Notification) {
-    if (
-      this.banners.hasCard(notification) ||
-      !this.banners.mayInterrupt(notification) ||
-      !this.canMerge(notification)
-    ) {
-      this.banners.request(notification);
-      return;
-    }
-    const hash = this.hash(notification);
+    const hash =
+      !this.banners.hasCard(notification) &&
+      this.banners.mayInterrupt(notification)
+        ? this.hash(notification)
+        : null;
     if (hash) this.identify(notification, hash);
     else this.banners.request(notification);
   }
@@ -172,7 +162,7 @@ export class EventManager {
   }
 
   private findUp(hash: string, app: string) {
-    return this.events.find((event) => event.isUp && event.isAbout(hash, app));
+    return this.events.find((event) => event.isUp && event.canJoin(hash, app));
   }
 
   private findRemembered(hash: string, app: string) {
@@ -225,6 +215,7 @@ export class EventManager {
     if (event.isSeen) notification.acknowledged = true;
     this.track(event, notification);
     event.attach(notification);
+    event.updateUrgency(ownUrgency(notification));
     if (this.settingsManager.duplicates.restartTimer)
       this.banners.restartTimer(event.standIn);
   }
@@ -235,7 +226,8 @@ export class EventManager {
     requested: boolean,
   ) {
     const { standIn } = event;
-    if (notification.acknowledged && !event.isSeen) {
+    const isHidden = notification.acknowledged && !event.isSeen;
+    if (isHidden) {
       this.withdrawn(event, notification);
       return;
     }
@@ -254,7 +246,7 @@ export class EventManager {
     if (attachment) attachment.text = text;
     if (hash !== event.hash) event.renew(notification, hash);
     if (notification === standIn.header) standIn.followButtons();
-    event.updateUrgency(notification);
+    event.updateUrgency(this.urgencyFor(event, notification));
     if (!event.isMerged) {
       standIn.show(notification);
       if (requested) {
@@ -265,110 +257,60 @@ export class EventManager {
     if (event.isSeen) notification.acknowledged = true;
   }
 
+  private urgencyFor(event: NotificationEvent, notification: Notification) {
+    const configuration = this.settingsManager.getConfigurationFor(
+      event.standIn.firstApp,
+      notification.title,
+      notification.body,
+    );
+    return !event.isMerged && neverTimesOut(configuration)
+      ? Urgency.CRITICAL
+      : ownUrgency(notification);
+  }
+
   private track(event: NotificationEvent, notification: Notification) {
-    const changed = () => {
-      if (this.pending.has(notification)) return;
-      this.pending.set(notification, { requested: false });
-      this.schedule();
-    };
-    const signals: Attachment["signals"] = [
-      "notify::title",
-      "notify::body",
-      "notify::use-body-markup",
-      "notify::gicon",
-      "notify::sound",
-      "notify::urgency",
-      "action-added",
-      "action-removed",
-    ].map((signal) => [notification, notification.connect(signal, changed)]);
-    signals.push([
-      notification,
-      notification.connect("notify::acknowledged", () => {
-        if (
-          notification.acknowledged &&
-          !event.isSeen &&
-          !this.pending.has(notification)
-        )
-          event.standIn.acknowledged = true;
-      }),
-    ]);
-    const { source } = notification;
-    if (source) {
-      for (const property of ["title", "icon"]) {
-        signals.push([
-          source,
-          source.connect(`notify::${property}`, () =>
-            event.standIn.follow(event.attached),
-          ),
-        ]);
-      }
-    }
     this.attachments.set(notification, {
       event,
       text: rawText(notification),
-      signals,
     });
-  }
-
-  private untrack(notification: Notification) {
-    const attachment = this.attachments.get(notification);
-    if (!attachment) return;
-    for (const [emitter, signal] of attachment.signals)
-      emitter.disconnect(signal);
-    attachment.signals = [];
+    this.watcher.watch(notification);
   }
 
   private detach(event: NotificationEvent, notification: Notification) {
-    if (this.attachments.get(notification)?.event === event) {
-      this.untrack(notification);
-      this.attachments.delete(notification);
-    }
+    this.watcher.unwatch(notification);
+    this.attachments.delete(notification);
     event.detach(notification);
   }
 
-  private opened(opened: Notification) {
-    const event = this.attachments.get(opened)?.event;
-    if (!event?.isUp) return;
+  private detachAll(event: NotificationEvent, notifications: Notification[]) {
+    for (const notification of notifications) this.detach(event, notification);
+  }
+
+  private forget(notification: Notification) {
+    this.pending.delete(notification);
+    const event = this.attachments.get(notification)?.event;
+    if (event) this.detach(event, notification);
+  }
+
+  private opened(event: NotificationEvent, notification: Notification) {
     const kept =
       (event.isMerged || event.isKept) && event.persistent.length > 0;
     const ordinary = event.attached.filter(({ resident }) => !resident);
     event.isHandled = true;
-    if (kept) {
-      for (const notification of ordinary) this.detach(event, notification);
-      event.keep();
-    } else {
-      this.settle(event);
-      this.banners.leave(event.standIn, true);
-    }
-    this.clear(ordinary.filter((notification) => notification !== opened));
+    if (!kept) this.settle(event);
+    this.detachAll(event, ordinary);
+    if (kept) event.keep();
+    else this.banners.leave(event.standIn, true);
+    this.clear(ordinary.filter((attached) => attached !== notification));
   }
 
-  private destroying(
-    notification: Notification,
-    reason: NotificationDestroyedReason,
-  ) {
-    this.pending.delete(notification);
-    const event = this.attachments.get(notification)?.event;
-    if (!event) return;
-    const source = notification.source as
-      | (Source & { _inDestruction?: boolean })
-      | null;
-    if (!event.isUp) this.detach(event, notification);
-    else if (
-      reason === NotificationDestroyedReason.DISMISSED &&
-      !source?._inDestruction
-    )
-      this.dismissed(event, notification);
-    else this.withdrawn(event, notification);
-  }
-
-  private dismissed(event: NotificationEvent, dismissed?: Notification) {
+  private dismissed(event: NotificationEvent, notification?: Notification) {
     const others = event.attached.filter(
-      (notification) => notification !== dismissed,
+      (attached) => attached !== notification,
     );
     event.isHandled = true;
     this.settle(event);
-    if (dismissed) this.detach(event, dismissed);
+    this.detachAll(event, event.attached);
     this.banners.leave(event.standIn, true);
     this.clear(others);
   }
@@ -421,10 +363,9 @@ export class EventManager {
 
   private settle(event: NotificationEvent) {
     event.isUp = false;
-    for (const notification of event.attached) this.untrack(notification);
-    const seen =
-      event.isSeen ||
-      (Main.messageTray as unknown as MessageTrayProto)._bannerBlocked;
+    for (const notification of event.attached)
+      this.watcher.unwatch(notification);
+    const seen = event.isSeen || this.banners.isCenterOpen;
     if (
       event.hash &&
       (event.isHandled || seen) &&
@@ -438,13 +379,11 @@ export class EventManager {
   }
 
   dispose() {
-    this.injectionManager.clear();
+    this.watcher.dispose();
     this.settingsManager.events.off(this.settingsListener);
     if (this.pendingIdle) GLib.source_remove(this.pendingIdle);
     this.pendingIdle = 0;
     this.pending.clear();
-    for (const notification of this.attachments.keys())
-      this.untrack(notification);
     this.attachments.clear();
     for (const { standIn } of this.events) standIn.release();
     this.events = [];

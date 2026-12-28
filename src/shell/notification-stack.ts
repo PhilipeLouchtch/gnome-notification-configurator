@@ -231,6 +231,10 @@ export class NotificationStack implements EventBanners {
     return this.eventManager.isKept(notification);
   }
 
+  get isCenterOpen() {
+    return this.tray._bannerBlocked;
+  }
+
   bannerLeft(notification: MessageTray.Notification) {
     this.events.emit("bannerLeft", notification);
   }

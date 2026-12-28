@@ -16,6 +16,7 @@ const HOVER_STYLE = `${BUTTON_STYLE} background-color: rgba(255, 255, 255, 0.3);
 type AppIcon = {
   button: St.Button;
   icon: St.Icon;
+  hoverSignal: number;
 };
 
 export const AlsoFrom = GObject.registerClass(
@@ -40,6 +41,8 @@ export const AlsoFrom = GObject.registerClass(
       );
       this.connect("destroy", () => {
         standIn.events.off(listener);
+        for (const { button, hoverSignal } of this.icons.values())
+          button.disconnect(hoverSignal);
         this.hideTooltip();
       });
       this.refresh(false);
@@ -89,7 +92,7 @@ export const AlsoFrom = GObject.registerClass(
         y_align: Clutter.ActorAlign.CENTER,
       });
       button.connect("clicked", () => this.standIn.open(notification));
-      button.connect("notify::hover", () => {
+      const hoverSignal = button.connect("notify::hover", () => {
         button.style = button.hover ? HOVER_STYLE : BUTTON_STYLE;
         if (button.hover) this.pointAt(notification);
         else if (this.pointed === notification) this.pointAt(null);
@@ -103,7 +106,7 @@ export const AlsoFrom = GObject.registerClass(
           mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
       }
-      const added = { button, icon };
+      const added = { button, icon, hoverSignal };
       this.icons.set(notification, added);
       return added;
     }

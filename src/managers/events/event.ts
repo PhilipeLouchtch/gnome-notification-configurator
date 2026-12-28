@@ -15,6 +15,7 @@ export class NotificationEvent {
   attached: Notification[];
   isUp = true;
   isHandled = false;
+  isKept = false;
   private staysCritical = false;
 
   constructor(
@@ -31,10 +32,6 @@ export class NotificationEvent {
     return this.attached.length > 1;
   }
 
-  get isKept() {
-    return this.isUp && this.isHandled;
-  }
-
   get isSeen() {
     return this.standIn.acknowledged;
   }
@@ -43,14 +40,13 @@ export class NotificationEvent {
     return this.attached.filter((notification) => notification.resident);
   }
 
-  isAbout(hash: string, app: string) {
+  canJoin(hash: string, app: string) {
     return this.hash === hash && !this.apps.has(app);
   }
 
   attach(notification: Notification) {
     this.attached.push(notification);
     this.standIn.follow(this.attached);
-    this.updateUrgency(notification);
   }
 
   detach(notification: Notification) {
@@ -61,26 +57,24 @@ export class NotificationEvent {
   }
 
   keep() {
-    this.isHandled = true;
+    this.isKept = true;
     this.standIn.changeUrgency(Urgency.CRITICAL);
   }
 
   renew(notification: Notification, hash: string | null) {
     this.hash = hash;
     this.apps = new Set([appOf(notification)]);
+    this.isHandled = false;
     this.staysCritical = false;
-    this.standIn.firstApp = notification.source?.title ?? "";
   }
 
-  updateUrgency(notification: Notification) {
+  updateUrgency(urgency: Urgency) {
     if (this.isMerged) {
-      if (notification.urgency !== Urgency.CRITICAL) return;
+      if (urgency !== Urgency.CRITICAL) return;
       this.staysCritical = true;
     }
     this.standIn.changeUrgency(
-      this.staysCritical || this.isHandled
-        ? Urgency.CRITICAL
-        : notification.urgency,
+      this.staysCritical || this.isKept ? Urgency.CRITICAL : urgency,
     );
   }
 }
