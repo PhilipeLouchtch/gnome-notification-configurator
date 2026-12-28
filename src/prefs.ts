@@ -9,7 +9,9 @@ import {
 } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
 import { migrateRegexSchema } from "./migrations/regex.js";
-import { GroupingPage, installedApps } from "./preferences/grouping.js";
+import { installedApps } from "./preferences/apps.js";
+import { DuplicatesPage } from "./preferences/duplicates.js";
+import { GroupingPage } from "./preferences/grouping.js";
 import { createMonitorRow } from "./preferences/monitors.js";
 import {
   addMediaPlayerGroup,
@@ -149,6 +151,15 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
         window.set_visible_page(groupingPage.page);
       });
 
+    const createDuplicatesPage = () =>
+      new DuplicatesPage(
+        window,
+        this.settings,
+        apps,
+        this.globalConfig.duplicates,
+        () => this.saveGlobal(),
+      );
+
     const patternsPage = new Adw.PreferencesPage({
       title: _("Patterns"),
       icon_name: "view-list-symbolic",
@@ -156,6 +167,7 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
     this.buildPatternsPage(window, patternsPage);
     let globalPage = createGlobalPage();
     let groupingPage = createGroupingPage();
+    let duplicatesPage = createDuplicatesPage();
     let notificationCenterPage = this.buildNotificationCenterPage();
     const syncPage = buildSyncPage(window, this.settings, () => {
       this.loadData();
@@ -167,6 +179,7 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       globalPage.page,
       patternsPage,
       groupingPage.page,
+      duplicatesPage.page,
       notificationCenterPage.page,
       syncPage,
     ];
@@ -174,6 +187,7 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
       for (const page of pages()) window.remove(page);
       globalPage = createGlobalPage();
       groupingPage = grouping;
+      duplicatesPage = createDuplicatesPage();
       notificationCenterPage = this.buildNotificationCenterPage();
       for (const page of pages()) window.add(page);
       this.rebuildPatternsList(window);
