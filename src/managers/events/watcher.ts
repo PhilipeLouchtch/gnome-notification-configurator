@@ -3,7 +3,7 @@ import {
   Action,
   Notification,
   NotificationDestroyedReason,
-  type Source,
+  Source,
 } from "resource:///org/gnome/shell/ui/messageTray.js";
 
 export type NotificationReports = {
@@ -32,10 +32,12 @@ export class NotificationWatcher {
     Notification,
     Array<[Notification | Source, number]>
   >();
+  private openedSource: Source | null = null;
 
   constructor(private reports: NotificationReports) {
     this.overrideOpening();
     this.overrideButtons();
+    this.overrideAppOpening();
     this.overrideDestruction();
   }
 
@@ -102,8 +104,25 @@ export class NotificationWatcher {
     );
   }
 
+  private overrideAppOpening() {
+    const watcher = this;
+    this.injectionManager.overrideMethod(
+      Source.prototype,
+      "destroyNonResidentNotifications",
+      (original) =>
+        function (this: Source) {
+          watcher.openedSource = this;
+          try {
+            original.call(this);
+          } finally {
+            watcher.openedSource = null;
+          }
+        },
+    );
+  }
+
   private overrideDestruction() {
-    const { reports } = this;
+    const watcher = this;
     this.injectionManager.overrideMethod(
       Notification.prototype,
       "destroy",
@@ -117,10 +136,11 @@ export class NotificationWatcher {
             | null;
           if (
             reason === NotificationDestroyedReason.DISMISSED &&
-            !source?._inDestruction
+            !source?._inDestruction &&
+            (!source || source !== watcher.openedSource)
           )
-            reports.dismissed(this);
-          else reports.withdrawn(this);
+            watcher.reports.dismissed(this);
+          else watcher.reports.withdrawn(this);
           original.call(this, reason);
         },
     );

@@ -54,8 +54,8 @@ export class EventManager {
     });
     this.watcher = new NotificationWatcher({
       opened: (notification) => {
-        const event = this.eventUpFor(notification);
-        if (event) this.opened(event, notification);
+        const event = this.attachments.get(notification)?.event;
+        if (event?.canBeHandled) this.opened(event, notification);
       },
       dismissed: (notification) => {
         const event = this.eventUpFor(notification);
@@ -194,13 +194,16 @@ export class EventManager {
   private present(notification: Notification, hash: string) {
     const event: NotificationEvent = new NotificationEvent(notification, hash, {
       opened: (opened) => {
-        if (event.isUp) opened.activate();
+        if (event.canBeHandled) opened.activate();
       },
       buttonPressed: (button) => {
-        if (event.isUp) button.activate();
+        if (!event.canBeHandled) return;
+        const { header } = event.standIn;
+        if (!header.resident) this.opened(event, header);
+        button.activate();
       },
       dismissed: () => {
-        if (event.isUp) this.dismissed(event);
+        if (event.canBeHandled) this.dismissed(event);
       },
       seen: () => {
         for (const attached of event.attached) attached.acknowledged = true;
@@ -293,14 +296,15 @@ export class EventManager {
   }
 
   private opened(event: NotificationEvent, notification: Notification) {
+    const { isUp } = event;
     const kept =
-      (event.isMerged || event.isKept) && event.persistent.length > 0;
+      isUp && (event.isMerged || event.isKept) && event.persistent.length > 0;
     const ordinary = event.attached.filter(({ resident }) => !resident);
     event.isHandled = true;
     if (!kept) this.settle(event);
     this.detachAll(event, ordinary);
     if (kept) event.keep();
-    else this.banners.leave(event.standIn, true);
+    else if (isUp) this.banners.leave(event.standIn, true);
     this.clear(ordinary.filter((attached) => attached !== notification));
   }
 
@@ -308,10 +312,11 @@ export class EventManager {
     const others = event.attached.filter(
       (attached) => attached !== notification,
     );
+    const { isUp } = event;
     event.isHandled = true;
     this.settle(event);
     this.detachAll(event, event.attached);
-    this.banners.leave(event.standIn, true);
+    if (isUp) this.banners.leave(event.standIn, true);
     this.clear(others);
   }
 

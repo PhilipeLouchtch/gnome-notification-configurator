@@ -32,6 +32,10 @@ export class NotificationEvent {
     return this.attached.length > 1;
   }
 
+  get canBeHandled() {
+    return this.isUp || !this.isHandled;
+  }
+
   get isSeen() {
     return this.standIn.acknowledged;
   }
