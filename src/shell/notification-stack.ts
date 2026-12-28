@@ -7,6 +7,7 @@ import * as Layout from "resource:///org/gnome/shell/ui/layout.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageList from "resource:///org/gnome/shell/ui/messageList.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
+import { TypedEventEmitter } from "../utils/event-emitter.js";
 import { MonitorManager } from "../utils/monitors.js";
 import {
   type Configuration,
@@ -132,6 +133,9 @@ const VERTICAL_ALIGNMENT: Record<
 };
 
 export class NotificationStack {
+  readonly events = new TypedEventEmitter<{
+    bannerLeft: [notification: MessageTray.Notification];
+  }>();
   private injectionManager = new InjectionManager();
   private monitors = new MonitorManager();
   private cards = new Map<MessageTray.Notification, Card>();
@@ -198,6 +202,10 @@ export class NotificationStack {
       }),
     });
     this.update();
+  }
+
+  hasBanner(notification: MessageTray.Notification) {
+    return this.cards.has(notification);
   }
 
   private get tray() {
@@ -1027,6 +1035,7 @@ export class NotificationStack {
         MessageTray.NotificationDestroyedReason.EXPIRED,
       );
     }
+    this.events.emit("bannerLeft", card.notification);
   }
 
   private removePile(pile: Pile, animate: boolean, preserve = false) {
