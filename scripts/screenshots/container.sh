@@ -14,10 +14,7 @@ tar -C /src --exclude=node_modules --exclude=dist --exclude=.git \
   --exclude=./screenshots -cf - . | tar -C "$BUILD" -xf -
 cd "$BUILD"
 npm ci --no-audit --no-fund --loglevel=error
-npx tsc
-cp -r metadata.json schemas dist
-glib-compile-schemas dist/schemas
-bash scripts/compile-locales.sh "$UUID"
+bash -e scripts/cli build
 
 mkdir -p "$EXTENSIONS"
 rm -rf "${EXTENSIONS:?}/$UUID"

@@ -6,10 +6,16 @@ import {
   DEFAULT_INDICATOR_COLOR,
   DEFAULT_THEME,
 } from "./constants.js";
+import {
+  type DuplicateApps,
+  compileDuplicateApps,
+  parseDuplicateApps,
+} from "./duplicates.js";
 import { TypedEventEmitter } from "./event-emitter.js";
 import {
   type GroupingPatterns,
   compileGroupingRules,
+  normalizeAppName,
   parseGroupingRules,
   resolveGroupKey,
 } from "./grouping.js";
@@ -45,6 +51,7 @@ import {
 
 export const NOTIFICATIONS_PER_SOURCE_DEFAULT = 10;
 export const RECENT_ICONS_DEFAULT = 3;
+export const REMEMBER_SECONDS_MAXIMUM = 600;
 
 export type {
   IconsOnOpen,
@@ -174,11 +181,18 @@ export type MediaPlayerConfiguration = {
   sourceRegex: string;
 };
 
+export type DuplicatesConfiguration = {
+  enabled: boolean;
+  rememberSeconds: number;
+  restartTimer: boolean;
+};
+
 export type GlobalConfiguration = Configuration & {
   notificationCenter: Configuration["notificationCenter"] & {
     followBannerAppearance: boolean;
   };
   mediaPlayer: MediaPlayerConfiguration;
+  duplicates: DuplicatesConfiguration;
 };
 export type PatternConfiguration = Configuration & PatternConfigurationPrefs;
 type MatchableText = string | null;
@@ -205,6 +219,7 @@ export class SettingsManager {
     SettingsManager.defaultGlobalConfiguration();
   private _patterns: PatternConfiguration[] = [];
   private grouping: GroupingPatterns = new Map();
+  private duplicateApps: DuplicateApps = new Map();
 
   events = new TypedEventEmitter<SettingsEvents>();
 
@@ -224,6 +239,11 @@ export class SettingsManager {
         thumbnail: "hide",
         source: "hide",
         sourceRegex: "",
+      },
+      duplicates: {
+        enabled: false,
+        rememberSeconds: 30,
+        restartTimer: false,
       },
       stacking: {
         maximumVisible: 1,
@@ -378,7 +398,20 @@ export class SettingsManager {
     }
   }
 
+  get duplicates() {
+    return this._globalConfiguration.duplicates;
+  }
+
+  get mergingEnabled() {
+    return (
+      this.duplicates.enabled &&
+      (this._globalConfiguration.enabled ||
+        this._patterns.some((pattern) => pattern.enabled))
+    );
+  }
+
   get stackingEnabled() {
+    if (this.mergingEnabled) return true;
     const custom = ({ maximumVisible, layout }: Configuration["stacking"]) =>
       maximumVisible > 1 || layout === "grouped";
     return (
@@ -556,6 +589,16 @@ export class SettingsManager {
     return resolveGroupKey(this.grouping, source, title, body);
   }
 
+  getDuplicateAppFor(app: string) {
+    return (
+      this.duplicateApps.get(normalizeAppName(app)) ?? {
+        merge: true,
+        ignoreTitle: null,
+        ignoreBody: null,
+      }
+    );
+  }
+
   getConfigurationFor(
     source: MatchableText,
     title: MatchableText,
@@ -635,8 +678,15 @@ export class SettingsManager {
     );
   }
 
+  private loadDuplicateApps() {
+    this.duplicateApps = compileDuplicateApps(
+      parseDuplicateApps(this.settings.get_string("duplicate-apps")),
+    );
+  }
+
   private load() {
     this.loadGrouping();
+    this.loadDuplicateApps();
     this._globalConfiguration = SettingsManager.parseGlobalConfiguration(
       this.settings.get_string("global"),
     );
@@ -677,6 +727,9 @@ export class SettingsManager {
     }
     this.settingSignals.push(
       this.settings.connect("changed::grouping", () => this.loadGrouping()),
+      this.settings.connect("changed::duplicate-apps", () =>
+        this.loadDuplicateApps(),
+      ),
     );
   }
 
@@ -713,6 +766,26 @@ export class SettingsManager {
               : "hide",
           source: mediaPlayer?.source === "show" ? "show" : "hide",
           sourceRegex: normalizeString(mediaPlayer?.sourceRegex, ""),
+        },
+        duplicates: {
+          enabled: normalizeBoolean(
+            parsed.duplicates?.enabled,
+            defaults.duplicates.enabled,
+          ),
+          rememberSeconds: Math.max(
+            0,
+            Math.min(
+              REMEMBER_SECONDS_MAXIMUM,
+              normalizeInteger(
+                parsed.duplicates?.rememberSeconds,
+                defaults.duplicates.rememberSeconds,
+              ),
+            ),
+          ),
+          restartTimer: normalizeBoolean(
+            parsed.duplicates?.restartTimer,
+            defaults.duplicates.restartTimer,
+          ),
         },
       };
     } catch {
