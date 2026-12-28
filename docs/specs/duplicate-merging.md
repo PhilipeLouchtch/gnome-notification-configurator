@@ -1,23 +1,39 @@
 # Spec: merging duplicate notifications
 
-Status: agreed design, not implemented. Browser names, notification text and the
-cache module were checked against real packages; see
-[Verified facts](#verified-facts).
+Status: agreed design, not implemented, except the fix to
+[Clear Notifications on Focus](#clear-notifications-on-focus). The banner design was
+tried in GNOME Shell 51; see [Verified facts](#verified-facts).
 
 ## Goal
 
-Several apps can report the same event with the same text. For example, two
-browsers with the same page open both announce a merge request approval, or a
-mail client and a web app both announce the same mail. Today each one gets its
-own banner.
+Several apps can tell you about the same event with the same text. For example, two
+browsers with the same page open both announce a merge request approval, or a mail
+client and a web app both announce the same mail. Today each one gets its own banner.
 
-With merging on, the first notification opens a banner. Matching notifications
-from **other apps** add their icon to that banner instead of opening another one.
-Matches that arrive soon after the banner has left don't open a new one either.
+With merging on, you get **one banner per event**. It shows every app that reported the
+event, and dealing with it once deals with it for all of them.
 
-The feature is generic: nothing in the code knows about browsers or any other
-kind of app. Differences in how apps write the same message are handled by
-settings.
+The feature is generic: nothing in the code knows about browsers or any other kind of
+app. Differences in how apps write the same message are handled by settings.
+
+## The flow
+
+```mermaid
+flowchart TD
+    N[Notification arrives] --> A{ADMIT<br/>May it interrupt you?}
+    A -- no --> X[No banner]
+    A -- yes --> I{IDENTIFY<br/>Which event is it about?}
+    I -- a new event --> P[PRESENT<br/>Show a banner for the event]
+    I -- an event you were<br/>already told about --> D{DEDUPLICATE<br/>Where does that event stand?}
+    D -- banner still up --> J[Add the app's icon<br/>to that banner]
+    D -- you handled it --> C[Clear the duplicate]
+    D -- banner left,<br/>not handled --> K[Keep the duplicate silently<br/>in the notification center]
+    P --> S[SETTLE<br/>The banner leaves:<br/>handled or not?]
+    S --> M[(REMEMBER<br/>the event for 30 s)]
+    M -.-> I
+```
+
+Each stage has its own section below.
 
 ## Domain language
 
@@ -25,36 +41,38 @@ The spec, the code and the settings window use these words with these meanings.
 
 | Term | Meaning |
 | --- | --- |
-| **Notification** | One message from one app. |
+| **Event** | Something that happened, such as "Marta approved !482". Apps report it with notifications, and a banner shows it. |
+| **Notification** | One message from one app about one event. |
 | **App** | Identified by its displayed name only, ignoring case. Two profiles of one browser are therefore one app and don't merge. |
 | **Prepared text** | The title and body after markup is converted to plain text, the app's ignored text is removed, and whitespace is trimmed. |
 | **Hash** | Keyed hash of the prepared title and body together. Same prepared text, same hash. |
-| **Banner** | The popup for a notification, on screen or waiting its turn. It has one hash and a list of the apps that reported it. In the existing code this is roughly a "card"; a pile can hold several. |
-| **First app** | The app whose notification opened the banner. |
-| **Joined copy** | A matching notification from another app, shown only as an icon on that banner. |
-| **Memory** | Hashes of banners that have left, each with its app names and whether the banner was dismissed. |
-| **Late copy** | A match that arrives after the banner has left, while its hash is in memory. |
+| **Banner** | The popup for an event. It belongs to the event, not to an app. |
+| **Attached** | A notification is attached to its event while the banner is up, until its app withdraws it or quits. |
+| **Duplicate** | A notification about an event that another app already reported. |
+| **Header app** | The app shown in the banner's header: the one that has been attached longest. It can change. |
+| **Also from** | The icons of the other attached apps, in the banner's header. |
+| **Handled** | You dismissed or opened the event. An event whose banner left in any other way is not handled. |
 | **Clear** | Dismiss a notification everywhere, including the notification center. |
 | **Persistent notification** | A notification that its app marks to stay after it is opened. GNOME calls it "resident". |
-| **Kept banner** | A merged banner that stays up after it was opened, because of a persistent notification on it. |
-| **App tray** | The row of app icons in the banner header. |
+| **Memory** | The events whose banner has left, for a limited time. |
 
-"Source" is only used for GNOME's own object. A banner is **up** from the moment
-it starts waiting until it leaves. In memory, "dismissed" covers opening a banner
-as well: either way, you have dealt with it.
+"Source" is only used for GNOME's own object. A banner is **up** from the moment it
+starts waiting until it starts to leave.
 
 ### Code follows the domain
 
 Higher-level code expresses domain intent. Technical details stay in lower-level
-modules: hashing, cache expiry, markup conversion, and GNOME's signals and destroy
-reasons. As an illustration, not as required names:
+modules: hashing, cache expiry, markup conversion, the banner's
+[stand-in](#the-stand-in), and GNOME's signals and destroy reasons. As an illustration,
+not as required names:
 
 ```ts
-if (!canMerge(notification)) return showBanner(notification);
-const banner = findMatchingBanner(notification);
-if (banner) return banner.join(notification);
-if (isLateCopy(notification)) return settleLateCopy(notification);
-showBanner(notification);
+if (!mayInterrupt(notification)) return;
+const event = findKnownEvent(notification);
+if (!event) return present(newEvent(notification));
+if (event.isHandled) return clear(notification);
+if (event.isUp) return event.attach(notification);
+keepSilently(notification);
 ```
 
 ## Settings
@@ -75,7 +93,7 @@ notifications of different apps in both layouts.
 │ │ Show one banner when several apps send the same notification             │ │
 │ ├──────────────────────────────────────────────────────────────────────────┤ │
 │ │ Remember For                                              [  30  - + ]   │ │
-│ │ Seconds after a banner leaves in which late copies don't open a new one  │ │
+│ │ Seconds after a banner leaves in which duplicates don't open a new one   │ │
 │ ├──────────────────────────────────────────────────────────────────────────┤ │
 │ │ Restart Timer                                                    [off]   │ │
 │ │ Give the banner its full display time again when another app joins it    │ │
@@ -126,7 +144,7 @@ duplicates: {
 };
 ```
 
-With `0`, nothing is remembered and only banners that are up can be joined.
+With `0`, nothing is remembered, and an event is known only while its banner is up.
 
 The apps get their own key, `duplicate-apps`:
 
@@ -171,52 +189,32 @@ Flatpak or Snap. These need their own entry with the same expression:
 - websites installed as apps, which from Chrome 161 on send notifications under
   their own name.
 
-## New notifications
+## Admit
 
-### What can merge
+This stage works as today. A notification may not interrupt you when it is hidden or
+closed by filtering or rate limiting, or gets no banner because of Do Not Disturb, the
+app's own settings or low urgency. It then takes no further part. This prevents a hidden
+notification from silencing a visible one.
 
-A notification can merge only if it would get a banner. These are handled as today
-and never remembered:
+## Identify
 
-- notifications hidden or closed by filtering or rate limiting;
-- notifications without a banner because of Do Not Disturb, the app's own settings
-  or low urgency;
-- notifications from an opted-out app;
-- notifications for which the extension is switched off, globally or by a disabled
-  pattern;
-- transient notifications, which GNOME removes together with their banner;
-- notifications whose prepared title and body are both empty.
+A notification is about an event you already know when all of these are true:
 
-This prevents a hidden notification from silencing a visible one.
+1. **The text matches:** it has the same hash.
+2. **This app hasn't reported the event yet.** The same app sending the same text twice
+   means two events.
+3. **The event is still known:** its banner is up, or the event is in memory.
 
-### Matching
-
-Two notifications match when they come from different apps and have the same hash:
+A banner that is up goes before memory, and the oldest banner goes first. In all other
+cases the notification is about a new event.
 
 ```
 hash = keyedHash([prepare(title, app.ignoreTitle), prepare(body, app.ignoreBody)])
 ```
 
-Only a body that uses markup is converted to plain text; invalid markup is used as
-it is. One app may send `A &amp; B` with markup and another `A & B` without it.
-Without markup, `&amp;` is literal and must stay.
-
-```mermaid
-flowchart TD
-    A[New notification] --> B{Can it merge?}
-    B -- no --> N[Handle it as today]
-    B -- yes --> C{Is a banner with this hash up<br/>that this app isn't on yet?}
-    C -- yes --> J[Join the oldest one silently]
-    C -- no --> D{Is the hash in memory<br/>without this app?}
-    D -- no --> O[Open its own banner]
-    D -- yes --> L[Late copy: add the app<br/>to the memory entry]
-    L --> E{Was the banner<br/>dismissed?}
-    E -- yes --> F[Clear the late copy]
-    E -- no --> G[Keep it silently in<br/>the notification center]
-```
-
-The same app sending the same text twice means two events, so each app can be on a
-banner only once:
+Only a body that uses markup is converted to plain text; invalid markup is used as it
+is. One app may send `A &amp; B` with markup and another `A & B` without it. Without
+markup, `&amp;` is literal and must stay.
 
 | Arrival | Result |
 | --- | --- |
@@ -225,154 +223,164 @@ banner only once:
 | Chrome: "Pipeline failed" | Joins banner 1 |
 | Chrome: "Pipeline failed" | Joins banner 2 |
 
-## The banner
+### What never merges
 
-### Look
+These are never compared or remembered, and get their banner exactly as today:
 
-![App tray with one, two and six apps, the pointer on an icon, a copy joining, and a banner in a pile](images/app-tray.png)
+- notifications from an opted-out app;
+- notifications for which the extension is switched off, globally or by a disabled
+  pattern;
+- transient notifications, which GNOME removes together with their banner;
+- notifications whose prepared title and body are both empty.
 
-The banner stays the first app's banner: its icon, name, text, picture, colours,
-position and action buttons. The apps of joined copies appear in the app tray, just
-before the close button.
+### Edits
 
-- **All icons are shown**, 16 px and in full colour, on click targets of at least
-  24 px. GNOME's header icon is grey, which makes apps hard to tell apart without a
-  name. An app without an icon gets GNOME's generic app icon.
-- **The label** reads "also from". While the pointer is on an icon it reads "Open
-  in …" with the app's name, which is also the icon's accessible name. It follows
-  the custom colour for the time.
-- **New icons fade in on the left**, so icons already there don't move under the
-  pointer and the banner keeps its size.
-- **With Hide App Title Row on**, the tray sits beside the text, has no label and
-  includes the first app. Each icon then has a tooltip with the app's name.
-
-A banner without joined copies looks exactly as it does today.
-
-### When a copy joins
-
-- **Sound:** none.
-- **Timer:** unchanged. With Restart Timer on, it restarts if the banner is on
-  screen and at the front of its pile.
-- **Urgency:** a critical copy makes the banner critical, and it stays critical. A
-  critical late copy stays silent.
-- **Notification center:** the copy is kept in its own app's group, marked as seen.
-
-## Edits
-
-An app can replace the text of a notification it already sent. The title and body
-change one after the other, so the extension compares only once the edit is
-complete: when GNOME requests a banner for it again.
+An app can replace the text of a notification it already sent. The new text is compared
+once the edit is complete, because GNOME changes the title, body and other properties one
+after the other.
 
 ```mermaid
 flowchart TD
-    A[Edit is complete] --> B{Is the notification on<br/>a banner that is up?}
-    B -- no --> N[Treat it as a<br/>new notification]
-    B -- yes --> C{Is its hash the same<br/>as the banner's?}
-    C -- yes --> D{First app or<br/>joined copy?}
-    D -- first app --> E[Refresh the banner as today]
-    D -- joined copy --> F[Stay silent]
-    C -- no --> G{First app or<br/>joined copy?}
-    G -- first app --> H[Show the new text and take the<br/>new hash; joined copies stay]
-    G -- joined copy --> I[Leave the banner]
-    I --> N
+    A[Edit is complete] --> B{Is the notification<br/>attached to an event?}
+    B -- no --> I[Identify it like<br/>a new notification]
+    B -- yes --> C{Same hash<br/>as the event?}
+    C -- yes --> D{Is it the only one<br/>attached?}
+    D -- yes --> R[Refresh the banner as today]
+    D -- no --> S[Nothing changes]
+    C -- no --> E{Is it the only one attached,<br/>and is the new text a new event?}
+    E -- yes --> F[Show the new text in the<br/>same banner; take the new hash]
+    E -- no --> G[Detach it from the event]
+    G --> I
 ```
 
-## How a banner ends
+Progress updates from one app therefore keep updating one banner. When two apps both
+edit to the same new text, they end up together on one new banner.
+
+## Deduplicate
+
+| The event is… | The duplicate… |
+| --- | --- |
+| Up and not handled | Is attached: its icon joins the banner |
+| Handled | Is cleared. While a [kept banner](#kept-banners) is up, a persistent duplicate is attached instead |
+| Not handled, and its banner has left | Stays silently in the notification center, marked as seen |
+
+In all cases the app is added to the event's list of apps, so the same app sending the
+text again is a new event.
+
+When a duplicate joins a banner:
+
+- **Sound:** none.
+- **Timer:** unchanged. With Restart Timer on, it restarts if the banner is on screen
+  and at the front of its pile.
+- **Urgency:** a critical duplicate makes the banner critical, and it stays critical.
+  A critical duplicate of an event whose banner has left stays silent.
+
+## Present
+
+The banner shows the event. The apps' own notifications stay in the notification center,
+each in its own app's group.
+
+### Look
+
+![Also from with one, two and six apps, the pointer on an icon, a duplicate joining, and a banner in a pile](images/app-tray.png)
+
+- **The header** shows the icon and name of the header app, as in GNOME. On the right,
+  before the close button, it reads "also from" with the icons of the other apps.
+- **All icons are shown**, 16 px and in full colour, on click targets of at least 24 px.
+  GNOME's header icon is grey, which makes apps hard to tell apart without a name. An app
+  without an icon gets GNOME's generic app icon.
+- **While the pointer is on an icon**, the label reads "Open in …" with the app's name,
+  which is also the icon's accessible name. The label follows the custom colour for the
+  time.
+- **New icons fade in on the left**, so icons already there don't move under the pointer
+  and the banner keeps its size.
+- **The picture** beside the text is the one the notification supplied, such as a
+  website's icon.
+- **With Hide App Title Row on**, the icons sit beside the text without a label and
+  include the header app. Each icon then has a tooltip with the app's name.
+
+With one app, the banner looks exactly as it does today.
+
+### What stays and what changes
+
+| When the header app changes | |
+| --- | --- |
+| Icon and name in the header, action buttons, what a click opens | Follow the new header app |
+| Title, body, picture and time | Stay as they are |
+| Position, monitor, colours, timeout and pile | Stay as they are |
+
+The app that first reported the event decides the second and third row once. The banner
+therefore never moves, changes colour or restarts its timer because an app left.
+
+**Do Not Disturb and GNOME's settings per app** follow the header app.
+
+### Seen
+
+A notification counts as seen from the moment its banner is shown, not while the banner
+waits. Opening the notification center ends waiting banners, as today, because you can see
+the notifications there.
+
+## Settle
 
 ```mermaid
 flowchart TD
     A{What happened?}
-    A -- dismissed --> B[Clear all copies]
-    A -- opened --> K{Is a persistent<br/>notification on it?}
+    A -- dismissed --> B[Clear all attached<br/>notifications]
+    A -- opened --> K{Several apps, and a<br/>persistent notification?}
     K -- no --> B
-    K -- yes --> P[Clear the others; the banner is kept<br/>until you dismiss it]
-    B --> C[Banner leaves;<br/>remember it as dismissed]
-    K --> C
-    A -- timed out or Escape --> D[Banner leaves; copies stay<br/>in the notification center]
-    D --> E[Remember it as<br/>not dismissed]
-    A -- notification withdrawn<br/>or app quit --> F{Which app?}
-    F -- joined app --> G[Only its icon disappears]
-    F -- first app --> H{Was the banner<br/>ever shown?}
-    H -- yes --> D
-    H -- no --> I[Banner leaves, nothing is remembered;<br/>the copies request a banner again]
+    K -- yes --> P[Clear the others; the<br/>banner is kept up]
+    B --> C[Banner leaves;<br/>remember as handled]
+    A -- timed out, Escape, or<br/>notification center opened<br/>while waiting --> D[Banner leaves; notifications stay<br/>in the notification center]
+    D --> E[Remember as not handled]
+    A -- an app withdraws<br/>or quits --> F{Are other<br/>apps attached?}
+    F -- yes --> G[Only that app goes<br/>from the header]
+    F -- no --> H[Banner leaves; remember as<br/>not handled if it was shown]
 ```
 
-- **Dismissing** is the close button, dismissing any of the banner's notifications
-  in the notification center, or an action button after which GNOME closes the
-  notification. An action button on a persistent notification leaves the banner as
-  it is.
-- **Opening** is a click on the banner, which opens the first app, or on an app
-  icon, which opens that app. With a persistent notification on the banner, it
-  becomes a [kept banner](#kept-banners).
-- **Clearing** goes through GNOME, so every app is told that its notification was
-  closed.
-- **Opening the notification center** ends a waiting banner, as today, because you
-  can see its notification there. This counts as timed out.
-- **Once a banner has left**, its copies are independent. Dismissing one in the
+- **Dismissing** is the close button, or dismissing any attached notification in the
+  notification center.
+- **Opening** always opens one app: the header app for a click on the banner, or the app
+  whose icon you click. The other apps' notifications are cleared, not opened.
+- **An action button** belongs to the header app, runs once, and counts as opening. The
+  exception is a button of a persistent notification, such as "Next track", which leaves
+  the banner as it is.
+- **Clearing** goes through GNOME, so every app is told that its notification was closed.
+- **Turning an app's notifications off** in GNOME's settings counts as that app quitting.
+- **Once a banner has left**, its notifications are independent. Dismissing one in the
   notification center does not clear the others.
 
 ### Kept banners
 
-Opening a merged banner clears the ordinary notifications on it. If persistent ones
-remain, the banner stays up with only those:
+Opening a merged banner clears the ordinary notifications attached to it. If persistent
+ones remain, the banner stays up with only those, and the event counts as handled.
 
-- **It has no time limit**, like a critical banner. It leaves when you dismiss it or
-  press Escape, or when its first app withdraws the notification or quits. Escape
-  leaves the persistent notifications in the notification center.
-- **If the first app's notification was an ordinary one**, it is cleared too. The
-  oldest persistent copy then opens a banner in its place, with the other persistent
-  copies joined to it.
-- **Cleared apps lose their icon but stay on the list of apps**, also on a banner that
-  took the place of another. The same app sending the text again is still a new event.
-- **A copy that joins later** is cleared if it is ordinary, because you have already
-  dealt with the event. A persistent one joins as usual.
-- **Clear Notifications on Focus doesn't dismiss it.** Opening an app usually moves
-  the focus to it, which would otherwise dismiss the banner right away.
-- **It is remembered as dismissed**, however it leaves.
+- **It has no time limit**, like a critical banner. It leaves when you dismiss it, press
+  Escape, or when no app is attached any more. Escape leaves the persistent notifications
+  in the notification center.
+- **Clear Notifications on Focus doesn't dismiss it.** Opening an app usually moves the
+  focus to it, which would otherwise dismiss the banner right away.
+- **It is remembered as handled**, however it leaves.
 
-A banner without joined copies is not kept: opening it makes it leave, as today.
+A banner that only one app reported is not kept: opening it makes it leave, as today.
 
-### Recognising how it ended
-
-GNOME uses the same steps for different endings, so each is recognised at the
-earliest point:
-
-- **Opened:** at the start of `Notification.activate`. GNOME doesn't destroy a
-  persistent notification when it is opened, and may destroy any other before its
-  "activated" signal reaches the extension.
-- **Dismissed:** at the start of `Notification.destroy`, when the reason is
-  `DISMISSED` **and** the source is not itself being destroyed. An app that quits
-  gives the same reason, but its source is being destroyed.
-- **Withdrawn:** any other destruction.
-
-Opening a banner inside a pile currently releases its card before GNOME destroys the
-notification. The copies must be cleared before the card is released, and the card of a kept
-banner must not be released at all.
-
-## Clear Notifications on Focus
-
-**This is a separate first step with its own commit**, because it fixes a bug that
-exists without merging. `FocusManager` deletes notifications of the app in focus,
-and waits only while one is in GNOME's own banner or queue. Banners in
-`NotificationStack` are in neither, so a notification from an app that is already in
-focus can be deleted before it is seen. With merging, that would clear every copy.
+### Clear Notifications on Focus
 
 - **An app that is already in focus** doesn't dismiss anything. Its notification is
-  deleted only after the banner has left; the other copies stay.
-- **Switching to an app** while a banner it is on is up dismisses that banner and
-  clears all copies, unless it is a [kept banner](#kept-banners).
+  deleted only after the banner has left; the others stay.
+- **Switching to an attached app** dismisses the event, unless its banner is kept.
 
-The first commit makes `FocusManager` wait for the extension's banners. Joined
-copies count as part of their banner as soon as merging is added.
+The separate first step is done: `FocusManager` waits for the extension's banners. With
+merging, an attached notification must count as having a banner until the event's banner
+has left, and `FocusManager` must then be told about each of them.
 
-## Memory
+## Remember
 
-- **The time counts from when the banner leaves.** Late copies don't extend it.
-- **There is one entry per hash.** If a second banner with the same hash ends, its
-  entry replaces the first.
+- **The time counts from when the banner leaves.** Duplicates don't extend it.
+- **There is one entry per hash.** If a second event with the same hash ends, its entry
+  replaces the first.
 - **A changed Remember For** applies to banners that leave from then on.
-- **Turning merging off** empties the memory. Banners that are up keep their joined
-  copies until they leave.
+- **Turning merging off** empties the memory. Banners that are up stay as they are until
+  they leave.
 
 ### Privacy
 
@@ -382,7 +390,7 @@ Memory must not keep readable text of notifications that are already gone.
   texts such as login codes can be guessed.
 - **The secret** is random, created when the extension is enabled, never saved, and
   dropped on disable.
-- **An entry holds** the hash, the app names and whether the banner was dismissed.
+- **An entry holds** the hash, the app names and whether the event was handled.
   It never holds text or a reference to a notification.
 - **Expired entries** are removed at the next lookup. Memory is emptied on disable,
   which includes locking the screen.
@@ -402,42 +410,93 @@ build` therefore copies the module, unmodified, and its licence from `node_modul
 to `dist/vendor`. The source code imports it by relative path with a type
 declaration beside it.
 
-## What changes in the code
+## How it is built
+
+### The stand-in
+
+GNOME's banner content is tied to one notification: it follows its text and closes with
+it. For every notification that can merge, the extension therefore creates a **stand-in**:
+its own notification object for the event, with its own source, never added to GNOME's
+message tray. The banner is built from the stand-in, so apps can come and go without
+rebuilding it. This happens from the first notification on, so nothing has to be swapped
+when a duplicate arrives. While merging is off, no stand-ins are used.
+
+- **Only the event destroys its stand-in.** The stand-in is always marked resident;
+  otherwise GNOME destroys it a second time after a button press.
+- **Changes are mirrored as they happen.** GNOME requests a banner for an edit before it
+  updates the buttons, urgency and persistence.
+- **Sound** must be copied to the stand-in, or an app's own sound is lost.
+- **One source per event.** A shared one would rename every banner in a pile when one of
+  them changes its header app.
+- **Policy is read from the header app's source** through a getter. A shared policy object
+  would break the app when the stand-in goes away.
+- **Kept is a state of the event**, not derived from the urgency of what is attached.
+
+### Changes to existing code
 
 | Place | Change |
 | --- | --- |
-| `FocusManager` | The first step above |
-| `NotificationStack` | The decisions for new notifications, edits and banners that end, in domain terms |
+| New: event | The decisions of Identify, Deduplicate and Settle, in domain terms |
+| New: stand-in | Mirrors the event into GNOME's banner and reports clicks, buttons and closing |
 | New: prepared text and hash | Markup, ignored text, trimming, keyed hash |
 | New: memory | `quick-lru` behind "remember" and "find" |
-| New: app tray widget | Icons, label and pointer states |
+| New: also from widget | Icons, label and pointer states, added wherever the banner's content is created |
+| `NotificationStack` | See below |
+| `FocusManager` | See [Clear Notifications on Focus](#clear-notifications-on-focus) |
 | `Notification.activate` and `destroy` overrides | Report "opened", "dismissed" or "withdrawn" |
 | `SettingsManager`, settings window, import and export | The settings above |
 | `scripts/cli` | Copies `quick-lru` |
 
+`NotificationStack` needs these changes:
+
+- **Settings** of a banner are looked up by the app that first reported the event.
+- **Piles** are matched by that app's name for events, not by GNOME's source.
+- **When a source disappears**, only its own banners are removed, not a whole pile that
+  also holds other events.
+- **A kept banner** is not removed when it is opened, and its timer stops.
+- **Raising or lowering urgency** must update the state of the banner. Otherwise a banner
+  that is no longer critical closes too early.
 - **List layout with one visible notification** uses GNOME's own banner today. While
-  merging is on, it goes through `NotificationStack` too. GNOME's limit of three
-  waiting banners and its shortcut for focusing the active notification then no
-  longer apply, as already happens with several visible notifications.
-- **Late copies are cleared only after GNOME has answered the app's request.**
-  Otherwise the app would be told that a notification was closed before it knows its
-  ID. The late copy is added silently and cleared in an idle callback, which is
-  cancelled on disable.
+  merging is on, it goes through `NotificationStack` too. GNOME's limit of three waiting
+  banners and its shortcut for focusing the active notification then no longer apply, as
+  already happens with several visible notifications.
+- **On disable**, which includes locking the screen, one notification of every waiting
+  event goes back to GNOME's queue. Stand-ins never do.
+
+### Telling the endings apart
+
+GNOME uses the same steps for different endings, so each is recognised at the earliest
+point:
+
+- **Opened:** at the start of `Notification.activate`. GNOME doesn't destroy a persistent
+  notification when it is opened, and may destroy any other before its "activated" signal
+  reaches the extension.
+- **Dismissed:** at the start of `Notification.destroy`, when the reason is `DISMISSED`
+  **and** the source is not itself being destroyed. An app that quits gives the same
+  reason, but its source is being destroyed.
+- **Withdrawn:** any other destruction, or the source leaving the message tray.
+
+### Clearing a duplicate that just arrived
+
+A duplicate of a handled event is cleared only after GNOME has answered the app's request.
+Otherwise the app would be told that a notification was closed before it knows its ID. It
+is added silently and cleared in an idle callback, which is cancelled on disable.
 
 ## Edge cases
 
 | Case | Behaviour |
 | --- | --- |
-| A joined copy has another position or monitor through a pattern | It joins the banner where it is |
-| An app is opted out while its copy is on a banner | The banner stays as it is; its next notification uses the new setting |
-| A late copy is persistent, and the banner was dismissed or opened | It is cleared like any other late copy |
+| The apps have different positions, colours or timeouts | Those of the app that first reported the event count |
+| An app is opted out while it is attached | The banner stays as it is; its next notification uses the new setting |
 | Unrelated notifications have the same generic text | They merge; opt one of the apps out |
-| Rate limiting closes an app's second notification | It never reaches merging. This is the default in the List layout for 5 seconds |
-| A joined app withdraws, then sends the same text again | A second event with its own banner |
-| Two events, both banners gone, then two late copies from another app | The first stays silent; the second gets a banner, because memory has one entry per hash |
-| The first app edits its text, then another app reports the old text for the first time | It gets its own banner |
-| Two apps edit a merged notification to the same new text, the joined app first | Two banners |
-| An app sends an edit after its banner has left, even with the same text | A second event with its own banner, as today |
+| Rate limiting closes an app's second notification | It never reaches Identify. This is the default in the List layout for 5 seconds |
+| An app withdraws, then sends the same text again while the event is known | A new event with its own banner |
+| An app replaces its notification by withdrawing it and sending a new one, as some GTK apps do | The same as the row above |
+| An app edits a notification after its banner has left, even with the same text | A new event with its own banner, as today |
+| Two events with the same text, both banners gone, then two duplicates from another app | The first follows the event in memory; the second gets a banner, because memory has one entry per hash |
+| The only app attached edits its text, then another app reports the old text | A new event with its own banner |
+| An app without a desktop file quits | GNOME keeps its notification, so it stays attached |
+| A persistent duplicate of a handled event arrives after the banner has left | It is cleared like any other duplicate |
 
 ## Out of scope
 
@@ -445,13 +504,31 @@ declaration beside it.
   matchers without changing the meaning of `merge`.
 - Merging repeats from one app, which would also cover browser profiles.
 - Approximate matching, such as ignoring numbers or case.
-- Merging copies in the notification center or in top bar counts.
+- Merging in the notification center or in top bar counts.
 - A preview of prepared text in the settings window.
 
 ## Verified facts
 
-Checked in December 2026 with a stand-in notification service that reports GNOME's
-capabilities. Real Flatpak and Snap installs in a live GNOME session were not tested.
+Checked in December 2026.
+
+### In GNOME Shell 51
+
+Tried with throwaway code in a headless session, with test apps on D-Bus.
+
+- **The stand-in** shows a normal banner and adds nothing to the notification center. It
+  survives the first app leaving, updates in place, and keeps its timer.
+- **Forwarding:** opening reached exactly one app, once, and gave it the focus like a
+  direct click. The other apps were only told that their notification was closed. A
+  timeout told no app anything.
+- **Also tried:** one sound per event, urgency raised while waiting and while showing, Do
+  Not Disturb, piles, kept banners, seen status, Clear Notifications on Focus, disabling
+  the extension and a simulated screen lock.
+- **Clear Notifications on Focus:** the fix was compared with the old build. Notifications
+  of the focused app now stay until their banner has left.
+
+### Apps
+
+Checked with a test notification service that reports GNOME's capabilities.
 
 - **Text:** Chrome 159 sent `localhost:8124⏎⏎Fix A &amp; B &lt;pagination&gt;`, and
   Firefox 162 sent `Fix A &amp; B &lt;pagination&gt;`. Without a message, Chrome sent
@@ -463,20 +540,25 @@ capabilities. Real Flatpak and Snap installs in a live GNOME session were not te
   Flatpak. Firefox uses the portal in Flatpak and Snap and then sends plain text
   without markup. Line breaks survive in both.
 - **Urgency:** for notifications that ask to stay on screen, Chrome sends critical
-  urgency and Firefox sends none, so copies of one event can differ.
-- **Destroy reasons:** the rule for telling a dismissal from quitting was right for
-  closing, opening, an action button and quitting, when run with GNOME's own classes
-  outside the Shell.
+  urgency and Firefox sends none, so notifications about one event can differ.
 - **Shexli** reports nothing new with `quick-lru` 8.0.0 in `dist/vendor`.
+
+### Not tested
+
+Real browsers, Flatpak, Snap and portals in a live GNOME session, a real lock screen,
+several monitors, fullscreen apps, screen readers, and the final "also from" icons.
 
 ## Decisions
 
 1. **Scope:** generic; browser differences are handled only by prefilled settings.
 2. **Activation:** off by default, with an opt-out per app.
-3. **Look:** the app tray, with all icons in colour.
-4. **Apps:** identified by name only.
-5. **Dismissing or opening** clears every copy, including late ones. Opening keeps
-   the banner up for persistent notifications on it.
-6. **The first app decides** how long the banner lives: it is never passed on.
-7. **Timer:** joining doesn't restart it unless Restart Timer is on.
+3. **An event has one banner, and no app owns it.** Apps can come and go; it leaves when
+   none are attached.
+4. **Look:** the header app in GNOME's place, the others as colour icons
+   under "also from".
+5. **Handling an event once** handles it for every app, also for duplicates that arrive
+   later. Only one app is ever opened. A merged banner stays up for persistent
+   notifications.
+6. **Apps** are identified by name only.
+7. **Timer:** a duplicate doesn't restart it unless Restart Timer is on.
 8. **Memory:** 30 seconds from when the banner leaves, as keyed hashes.
