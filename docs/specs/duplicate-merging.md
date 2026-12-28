@@ -1,53 +1,67 @@
 # Spec: merging duplicate notifications
 
-Status: agreed design, not implemented. Browser names, notification text and
-the cache module were checked against real packages; see
+Status: agreed design, not implemented. Browser names, notification text and the
+cache module were checked against real packages; see
 [Verified facts](#verified-facts).
 
 ## Goal
 
-Several applications can report the same event with the same text. For example,
-two browsers with the same page open both announce a merge request approval, or a
+Several apps can report the same event with the same text. For example, two
+browsers with the same page open both announce a merge request approval, or a
 mail client and a web app both announce the same mail. Today each one gets its
 own banner.
 
-With merging on, the first notification gets a banner. Matching notifications
-from **other sources** add their icon to that banner instead of opening
-another one. Copies that arrive after the banner has gone stay silent.
+With merging on, the first notification opens a banner. Matching notifications
+from **other apps** add their icon to that banner instead of opening another one.
+Matches that arrive soon after the banner has left don't open a new one either.
 
 The feature is generic: nothing in the code knows about browsers or any other
-kind of application. Differences in how applications write the same message are
-handled by extraction patterns, which are settings.
+kind of app. Differences in how apps write the same message are handled by
+settings.
 
-## Terms
+## Domain language
 
-- **Source:** a running application that sends notifications. Two profiles of one
-  application can be two sources; see [Different sources only](#different-sources-only).
-- **Copy:** one source's notification.
-- **Merged banner:** a banner that represents copies from two or more sources.
-- **Occurrence:** one event as the extension remembers it: which sources have
-  reported it, and what became of its banner.
+The spec, the code and the settings window use these words with these meanings.
+
+| Term | Meaning |
+| --- | --- |
+| **Notification** | One message from one app. |
+| **App** | Identified by its displayed name only, ignoring case. Two profiles of one browser are therefore one app and don't merge. |
+| **Prepared text** | The title and body after markup is converted to plain text, the app's ignored text is removed, and whitespace is trimmed. |
+| **Hash** | Keyed hash of the prepared title and body together. Same prepared text, same hash. |
+| **Banner** | The popup for a notification, on screen or waiting its turn. It has one hash and a list of the apps that reported it. In the existing code this is roughly a "card"; a pile can hold several. |
+| **First app** | The app whose notification opened the banner. |
+| **Joined copy** | A matching notification from another app, shown only as an icon on that banner. |
+| **Memory** | Hashes of banners that have left, each with its app names and whether the banner was dismissed. |
+| **Late copy** | A match that arrives after the banner has left, while its hash is in memory. |
+| **Clear** | Dismiss a notification everywhere, including the notification center. |
+| **App tray** | The row of app icons in the banner header. |
+
+"Source" is only used for GNOME's own object. A banner is **up** from the moment
+it starts waiting until it leaves. "Dismissed" in memory covers opening a banner
+as well: either way, you have dealt with it.
+
+### Code follows the domain
+
+Higher-level code expresses domain intent. Technical details stay in lower-level
+modules: hashing, cache expiry, markup conversion, and GNOME's signals and destroy
+reasons. As an illustration, not as required names:
+
+```ts
+if (!canMerge(notification)) return showBanner(notification);
+const banner = findMatchingBanner(notification);
+if (banner) return banner.join(notification);
+if (isLateCopy(notification)) return settleLateCopy(notification);
+showBanner(notification);
+```
 
 ## Settings
 
-### Rules
-
-- **Merging is off by default.** Once it is on, it covers every application.
-- **Applications opt out individually.** An application whose Merge switch is off
-  always gets its own banners, and its notifications are never remembered.
-- **Title and body are compared together.** Both must match.
-- **Extraction patterns are set per application**, separately for the title and
-  the body. They prepare each text before the comparison. The banner always shows
-  the original text.
-- **Applications are matched by exact name**, ignoring case, against the name
-  shown on their notifications, as in the Grouping tab.
-- **Merging works in both layouts**, List and Grouped.
-
 ### Window
 
-A new **Duplicates** tab, next to Grouping. It is separate from Grouping because
-grouping rules split one application's banners and only apply to the Grouped
-layout, while merging joins banners of different applications in any layout.
+A new **Duplicates** tab, next to Grouping. It is separate because grouping rules
+split one app's banners and only apply to the Grouped layout, while merging joins
+notifications of different apps in both layouts.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -59,74 +73,48 @@ layout, while merging joins banners of different applications in any layout.
 │ │ Show one banner when several apps send the same notification             │ │
 │ ├──────────────────────────────────────────────────────────────────────────┤ │
 │ │ Remember For                                              [  30  - + ]   │ │
-│ │ Seconds after the first copy arrives in which later copies stay silent   │ │
+│ │ Seconds after a banner leaves in which late copies don't open a new one  │ │
 │ ├──────────────────────────────────────────────────────────────────────────┤ │
 │ │ Restart Timer                                                    [off]   │ │
 │ │ Give the banner its full display time again when another app joins it    │ │
 │ └──────────────────────────────────────────────────────────────────────────┘ │
 │                                                                              │
-│ Applications                                                                 │
-│ All apps are merged by comparing their full title and body. Add an app to    │
-│ compare only part of its text, or to turn merging off for it.                │
+│ Apps                                                                         │
+│ All apps merge when their title and body are the same. Add an app to ignore  │
+│ part of its text, or to turn merging off for it.                             │
 │ ┌──────────────────────────────────────────────────────────────────────────┐ │
-│ │ [icon] Google Chrome          1 pattern                     Merge [on] › │ │
-│ │ [icon] Chromium               1 pattern                     Merge [on] › │ │
-│ │ [icon] Chromium Web Browser   1 pattern                     Merge [on] › │ │
-│ │ [icon] Downloads              Never merged                 Merge [off] › │ │
+│ │ [icon] Google Chrome          Ignores some text             Merge [on] ⌃ │ │
+│ │ ├──────────────────────────────────────────────────────────────────────┤ │ │
+│ │ │ Ignore in Title                                                      │ │ │
+│ │ │ Ignore in Body      ^\S+(?:\n\n|$)                                   │ │ │
+│ │ │                                                           [ Remove ] │ │ │
+│ │ ├──────────────────────────────────────────────────────────────────────┤ │ │
+│ │ [icon] Chromium               Ignores some text             Merge [on] ⌄ │ │
+│ │ [icon] Chromium Web Browser   Ignores some text             Merge [on] ⌄ │ │
+│ │ [icon] Downloads              Never merged                 Merge [off] ⌄ │ │
 │ └──────────────────────────────────────────────────────────────────────────┘ │
-│                          [ Add Application ]                                 │
+│                               [ Add App ]                                    │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- While Merge Duplicates is off, everything below it is insensitive but stays
-  visible, so it is clear what turning it on will do.
-- The row subtitle is the pattern count, "Full text compared" when there are no
-  patterns, or "Never merged" when the switch is off.
-- In the Grouping tab, a switched-off row means "ignore this rule". Here it means
-  "never merge this app". The visible "Merge" label and the subtitle make that
-  difference clear.
-- **Add Application** uses the same dialog as Grouping: pick an installed app or
-  type the name. The new entry opens with Merge on and no patterns.
-
-**Application detail**, opened by clicking a row:
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ ‹ Back                       Google Chrome                         [Delete]  │
-├──────────────────────────────────────────────────────────────────────────────┤
-│ Application                                                                  │
-│ ┌──────────────────────────────────────────────────────────────────────────┐ │
-│ │ Name                                   Google Chrome                     │ │
-│ │ Merge Duplicates                                                  [on]   │ │
-│ │ When off, this app always gets its own banners                           │ │
-│ └──────────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
-│ Title                                                                        │
-│ The full title is compared.                                                  │
-│                              [ Add Pattern ]                                 │
-│                                                                              │
-│ Body                                                                         │
-│ The first pattern that matches gives the text to compare: its group named    │
-│ "content", or the whole match without one. If none match, the full body is   │
-│ compared.                                                                    │
-│ ┌──────────────────────────────────────────────────────────────────────────┐ │
-│ │ 1. ^\S+\n\n(?<content>[\s\S]+)$                            [↑] [↓] [🗑]   │ │
-│ └──────────────────────────────────────────────────────────────────────────┘ │
-│                              [ Add Pattern ]                                 │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-- When the app's Merge switch is off, the patterns are insensitive but kept.
-- An invalid pattern gets the error style and counts as no match. A pattern with
-  groups but none named `content` gets a warning, as in Grouping.
-- **Deleting an entry returns the app to the default**: merged, full text
-  compared.
-- The list, dialog and pattern editor mostly exist in `GroupingPage`. The shared
-  parts should be extracted and reused, not copied.
+- **Merge Duplicates** is off by default. While it is off, everything below it is
+  insensitive but visible, so it is clear what turning it on will do.
+- **Merge** opts one app out. An app that is switched off always gets its own
+  banners and is never remembered. Its fields are insensitive but kept.
+- **Ignore in Title and Ignore in Body** each take one optional regular
+  expression, ignoring case. The first match is removed before comparing; the
+  banner always shows the original text. An invalid expression gets the error
+  style and ignores nothing.
+- **The subtitle** reads "Ignores some text", "Full text compared" or "Never
+  merged".
+- **Remove** returns the app to the default: merged, full text compared.
+- **Add App** opens the dialog from the Grouping tab, extracted for reuse: pick an
+  installed app or type the name shown on its notifications. Choosing an app that
+  is already listed expands its row.
 
 ### Stored settings
 
-The switches belong to the global configuration:
+In the global configuration:
 
 ```ts
 duplicates: {
@@ -136,94 +124,97 @@ duplicates: {
 };
 ```
 
-`0` means copies only merge while the banner is waiting or on screen.
+With `0`, nothing is remembered and only banners that are up can be joined.
 
-The applications get their own key, `duplicate-applications`:
+The apps get their own key, `duplicate-apps`:
 
 ```ts
 Array<{
-  app: string;            // matched case-insensitively against the app name
-  merge: boolean;         // false = opted out
-  title: string[];        // regular expressions, tried in order
-  body: string[];
+  app: string;
+  merge: boolean;      // false = opted out
+  ignoreTitle: string; // regular expression, may be empty
+  ignoreBody: string;
 }>;
 ```
 
-If an app is listed twice, the first entry is used and the tab marks the other,
-whatever their Merge switches say. Import and export include the list. A file
-without it, such as an older export, leaves the current list alone.
+If an app is listed twice, the first entry counts. Import and export include the
+list. A file without it, such as an older export, leaves the current list alone.
 
-### Prefilled entries
+### Prefilled apps
 
 Chromium-based browsers put the site's address and a blank line before the
-message. Other applications don't, so their copies would never match. The
-schema default for `duplicate-applications` therefore contains one pattern for
-`Google Chrome`, `Chromium` and `Chromium Web Browser`:
+message, and send only the address when there is no message. The schema default for
+`duplicate-apps` therefore ignores this in the body for `Google Chrome`,
+`Chromium` and `Chromium Web Browser`:
 
-| Field | Pattern |
-| --- | --- |
-| Body | `^\S+\n\n(?<content>[\s\S]+)$` |
+```
+^\S+(?:\n\n|$)
+```
 
-| Body | Compared text |
+| Body from Chrome | Prepared body |
 | --- | --- |
 | `gitlab.example.com⏎⏎Fix pagination` | `Fix pagination` |
 | `localhost:3000⏎⏎First⏎⏎Second` | `First⏎⏎Second` |
-| `Fix pagination` | `Fix pagination` (no match, full text) |
+| `gitlab.example.com` | *(empty, as in Firefox)* |
 
-These are ordinary entries: they can be edited or deleted, and deleted ones do
-not come back.
+The one cost: if such a browser sends a one-word body without an address, that word
+is ignored too, and only the title is compared.
 
-The three names cover stable Chrome and Chromium as a regular package, Flatpak or
-Snap. These need their own entry with the same pattern:
+These are ordinary entries that can be edited or removed; removed ones don't come
+back. The three names cover stable Chrome and Chromium as a regular package,
+Flatpak or Snap. These need their own entry with the same expression:
 
 - other channels, such as "Google Chrome (beta)";
 - other browsers built on Chromium, such as Brave and Microsoft Edge;
 - websites installed as apps, which from Chrome 161 on send notifications under
   their own name.
 
-## Deciding what is a duplicate
+## New notifications
 
-### Key
+### What can merge
 
-The title and body are prepared separately, then hashed together:
-
-```
-key = hash([prepare(app.title, title), prepare(app.body, body)])
-```
-
-`prepare` does this for one field:
-
-1. If the notification uses body markup, convert the body to plain text. Text that
-   isn't valid markup is used as it is. The same message can arrive as `A &amp; B`
-   with markup and as `A & B` without it. Text without markup must not be
-   converted, because there `&amp;` is literal.
-2. Apply the application's first pattern for that field that matches and captures
-   something. Otherwise use the full text.
-3. Trim surrounding whitespace.
-
-Two copies match when their keys are equal, so upper and lower case matter. A
-notification whose prepared title and body are both empty is never merged.
-
-### Which notifications take part
-
-A notification takes part only if it would get a banner. These are left out and
-never remembered:
+A notification can merge only if it would get a banner. These are handled as today
+and never remembered:
 
 - notifications hidden or closed by filtering or rate limiting;
-- notifications without a banner because of Do Not Disturb, the app's own
-  settings or low urgency;
+- notifications without a banner because of Do Not Disturb, the app's own settings
+  or low urgency;
 - notifications from an opted-out app;
-- notifications for which the extension is switched off, globally or by a
-  disabled pattern.
+- notifications for which the extension is switched off, globally or by a disabled
+  pattern;
+- transient notifications, which GNOME removes together with their banner;
+- notifications whose prepared title and body are both empty.
 
-This prevents a hidden copy from silencing a visible one.
+This prevents a hidden notification from silencing a visible one.
 
-### Different sources only
+### Matching
 
-The same source sending the same text twice means two events, so a source can be
-part of an occurrence only once. A copy joins the **oldest occurrence that its
-source is not part of yet**. If there is none, it starts a new occurrence and gets
-its own banner.
+Two notifications match when they come from different apps and have the same hash:
+
+```
+hash = keyedHash([prepare(title, app.ignoreTitle), prepare(body, app.ignoreBody)])
+```
+
+Only a body that uses markup is converted to plain text; invalid markup is used as
+it is. One app may send `A &amp; B` with markup and another `A & B` without it.
+Without markup, `&amp;` is literal and must stay.
+
+```mermaid
+flowchart TD
+    A[New notification] --> B{Can it merge?}
+    B -- no --> N[Handle it as today]
+    B -- yes --> C{Is a banner with this hash up<br/>that this app isn't on yet?}
+    C -- yes --> J[Join the oldest one silently]
+    C -- no --> D{Is the hash in memory<br/>without this app?}
+    D -- no --> O[Open its own banner]
+    D -- yes --> L[Late copy: add the app<br/>to the memory entry]
+    L --> E{Was the banner<br/>dismissed?}
+    E -- yes --> F[Clear the late copy]
+    E -- no --> G[Keep it silently in<br/>the notification center]
+```
+
+The same app sending the same text twice means two events, so each app can be on a
+banner only once:
 
 | Arrival | Result |
 | --- | --- |
@@ -232,214 +223,202 @@ its own banner.
 | Chrome: "Pipeline failed" | Joins banner 1 |
 | Chrome: "Pipeline failed" | Joins banner 2 |
 
-A source is identified by:
-
-- **App name and D-Bus connection**, when GNOME recognises the sender as an
-  installed app and the notification came through `org.freedesktop.Notifications`.
-- **App name only**, otherwise. Every `notify-send` call opens a new connection, so
-  a script repeating itself would look like several sources. Portal and GTK
-  notifications don't tell the extension which process sent them.
-
-GNOME's own source object is not used. It is shared by all processes of an app,
-recreated when the app restarts, and duplicated by Disable Stacking.
-
-**Profiles of one browser** merge when they can be told apart:
-
-| Browser | Two profiles | Result |
-| --- | --- | --- |
-| Firefox, regular package | Separate processes and connections | Merged |
-| Firefox, Flatpak or Snap | Sent through the portal, app name only | Separate banners |
-| Chrome 159 | One process, one connection, same name | Separate banners |
-
-For Chrome, two profiles reporting one event look exactly like one profile
-reporting two events. Merging them would hide real repeats, so they stay separate.
-Newer versions can give each profile its own name, but only behind a flag that is
-off by default; such profiles do merge.
-
-### Flow
-
-```mermaid
-flowchart TD
-    A[Notification requests a banner] --> B{Takes part?}
-    B -- no --> N[Handled as today]
-    B -- yes --> C[Extract text and compute key]
-    C --> D{Oldest occurrence with this key<br/>that this source isn't part of?}
-    D -- none --> E[Show or queue a banner,<br/>remember the occurrence]
-    D -- found --> F{What became of<br/>its banner?}
-    F -- waiting or on screen --> G[Add the source's icon,<br/>no sound]
-    F -- timed out --> H[Keep the copy silently in<br/>the notification center]
-    F -- dismissed or opened --> I[Dismiss the copy silently]
-```
-
-## Merged banner
+## The banner
 
 ### Look
 
-![Source tray states: one to six sources, hover, a late source and a pile](images/source-tray.png)
+![App tray with one, two and six apps, the pointer on an icon, a copy joining, and a banner in a pile](images/app-tray.png)
 
 The banner stays the first app's banner: its icon, name, text, picture, colours,
-position and action buttons. The other apps appear in a **source tray** in the
-header, just before the close button.
+position and action buttons. The apps of joined copies appear in the app tray, just
+before the close button.
 
-- **Icons** are 16 px, in full colour, on click targets of at least 24 px.
-  GNOME's header icon is grey, which makes apps hard to tell apart without a name.
-  An app without an icon gets GNOME's generic application icon.
-- **The label** reads "also from". While the pointer is on an icon it reads
-  "Open in …" with the app's name.
+- **All icons are shown**, 16 px and in full colour, on click targets of at least
+  24 px. GNOME's header icon is grey, which makes apps hard to tell apart without a
+  name. An app without an icon gets GNOME's generic app icon.
+- **The label** reads "also from". While the pointer is on an icon it reads "Open
+  in …" with the app's name, which is also the icon's accessible name. It follows
+  the custom colour for the time.
 - **New icons fade in on the left**, so icons already there don't move under the
   pointer and the banner keeps its size.
-- **At most three icons** are shown, followed by a count such as "+2". Pointing at
-  the count shows all icons.
 - **With Hide App Title Row on**, the tray sits beside the text, has no label and
   includes the first app. Each icon then has a tooltip with the app's name.
-- **Every icon has an accessible name**, "Open in …".
-- **In a pile**, the tray belongs to its card. Icons mean more sources; card edges
-  mean more notifications.
 
-A notification with one source looks exactly as it does today.
+A banner without joined copies looks exactly as it does today.
 
-### Timer, sound and urgency
+### When a copy joins
 
-- **Timer:** a joining copy doesn't change it. With Restart Timer on, it restarts
-  the timer if the merged card is the front card. Hovering pauses it as today.
-- **Sound:** joining copies are silent.
-- **Urgency:** a critical copy makes the merged card critical, so it is placed and
-  timed like any critical notification. Urgency never goes down again. A
-  critical copy that arrives after the banner timed out stays silent like any
-  other late copy.
+- **Sound:** none.
+- **Timer:** unchanged. With Restart Timer on, it restarts if the banner is on
+  screen and at the front of its pile.
+- **Urgency:** a critical copy makes the banner critical, and it stays critical. A
+  critical late copy stays silent.
+- **Notification center:** the copy is kept in its own app's group, marked as seen.
 
-### Opening and dismissing
+## Edits
 
-| Action | Result |
-| --- | --- |
-| Click the banner | Opens the first app and clears all copies |
-| Click an icon | Opens that app and clears all copies |
-| Use an action button | Runs the first app's action; if GNOME then closes the notification, all copies are cleared |
-| Click the close button | Clears all copies |
-| Press Escape, or the timer runs out | The banner leaves; all copies stay in the notification center |
+An app can replace the text of a notification it already sent. The title and body
+change one after the other, so the extension compares only once the edit is
+complete: when GNOME requests a banner for it again.
 
-- **Clearing** dismisses each copy through GNOME, so every app is told that its
-  notification was closed. Copies arriving later, while the occurrence is
-  remembered, are cleared too.
-- **Clear Notifications on Focus** dismisses the focused app's copy. While the
-  merged banner is on screen, that counts as dismissing the banner: an event dealt
-  with once is dealt with everywhere.
-- **Resident notifications** stay when opened, as in GNOME. The other copies are
-  cleared.
-- **Transient notifications** are removed when the banner leaves, as today,
-  including joined copies.
+```mermaid
+flowchart TD
+    A[Edit is complete] --> B{Is the notification on<br/>a banner that is up?}
+    B -- no --> N[Treat it as a<br/>new notification]
+    B -- yes --> C{Is its hash the same<br/>as the banner's?}
+    C -- yes --> D{First app or<br/>joined copy?}
+    D -- first app --> E[Refresh the banner as today]
+    D -- joined copy --> F[Stay silent]
+    C -- no --> G{First app or<br/>joined copy?}
+    G -- first app --> H[Show the new text and take the<br/>new hash; joined copies stay]
+    G -- joined copy --> I[Leave the banner]
+    I --> N
+```
 
-### When a copy goes away or changes
+## How a banner ends
 
-- **An app withdraws its copy or quits:** its icon disappears. If it was the first
-  app, the longest-waiting remaining copy takes over the banner without a sound
-  and with the time that was left. If the card shares a pile with other cards of
-  the first app, it moves to the new app's pile.
-- **The last copy goes away:** the banner leaves.
-- **An app changes the text of its copy:** if the compared text is unchanged,
-  nothing happens. Otherwise that copy leaves the merged banner and is treated as
-  a new notification. A banner with only one source just updates, as today.
+```mermaid
+flowchart TD
+    A{What happened?}
+    A -- dismissed or opened --> B[Clear all copies]
+    B --> C[Banner leaves;<br/>remember it as dismissed]
+    A -- timed out or Escape --> D[Banner leaves; copies stay<br/>in the notification center]
+    D --> E[Remember it as<br/>not dismissed]
+    A -- notification withdrawn<br/>or app quit --> F{Which app?}
+    F -- joined app --> G[Only its icon disappears]
+    F -- first app --> H{Was the banner<br/>ever shown?}
+    H -- yes --> D
+    H -- no --> I[Banner leaves, nothing is remembered;<br/>the copies request a banner again]
+```
 
-### Notification center
+- **Dismissing or opening** counts through the banner, an app icon, an action
+  button or the close button, and also when any of its notifications is dismissed in
+  the notification center. Clicking the banner or an action button uses the first
+  app; clicking an icon opens that app.
+- **Clearing** goes through GNOME, so every app is told that its notification was
+  closed.
+- **Opening the notification center** ends a waiting banner, as today, because you
+  can see its notification there. This counts as timed out.
+- **Once a banner has left**, its copies are independent. Dismissing one in the
+  notification center does not clear the others.
 
-Each app keeps its own copy in its own group, and top bar counts include every
-copy. Once the banner has left, copies are independent: dismissing one in the
-notification center does not clear the others.
+### Telling a dismissal from an app quitting
 
-## Remembering occurrences
+GNOME reports both with the reason `DISMISSED`. They can be told apart at the start
+of `Notification.destroy`: it is a dismissal when the reason is `DISMISSED` **and**
+the source is not itself being destroyed. Any other destruction counts as withdrawn.
+Later signals are too late, because the source has already changed by then.
 
-- **The time counts from the first copy**, not the latest. Otherwise an app that
-  repeats itself could keep an occurrence alive indefinitely.
-- **An occurrence always lasts as long as its banner**, including time spent in
-  the queue.
-- **A new setting applies to new occurrences.** Turning merging off forgets
-  everything at once; merged banners already on screen stay until they leave.
+Opening a banner inside a pile currently releases its card before GNOME destroys
+the notification. The banner must therefore still know its copies when the
+notification is destroyed, or they would not be cleared.
+
+## Clear Notifications on Focus
+
+**This is a separate first step with its own commit**, because it fixes a bug that
+exists without merging. `FocusManager` deletes notifications of the app in focus,
+and waits only while one is in GNOME's own banner or queue. Banners in
+`NotificationStack` are in neither, so a notification from an app that is already in
+focus can be deleted before it is seen. With merging, that would clear every copy.
+
+- **An app that is already in focus** doesn't dismiss anything. Its notification is
+  deleted only after the banner has left; the other copies stay.
+- **Switching to an app** while a banner it is on is up dismisses that banner and
+  clears all copies.
+
+The first commit makes `FocusManager` wait for the extension's banners. Joined
+copies count as part of their banner as soon as merging is added.
+
+## Memory
+
+- **The time counts from when the banner leaves.** Late copies don't extend it.
+- **There is one entry per hash.** If a second banner with the same hash ends, its
+  entry replaces the first.
+- **A changed Remember For** applies to banners that leave from then on.
+- **Turning merging off** empties the memory. Banners that are up keep their joined
+  copies until they leave.
 
 ### Privacy
 
-Remembering must not keep readable text of notifications that are already gone.
+Memory must not keep readable text of notifications that are already gone.
 
-- **Keys are keyed hashes:** HMAC-SHA256 over the JSON array of the prepared title
-  and body, from GLib. A plain hash would not do, because short texts such as login
-  codes can be guessed.
-- **The hash secret** is random, created when the extension is enabled, never
-  saved, and dropped on disable.
-- **An entry holds** the hash, the arrival time, the app names and connection names
-  of its sources, and what became of the banner. It never holds text or a reference to a notification.
-- **Expired entries are removed by a timer**, not only on the next lookup.
-- **Everything is cleared on disable**, which includes locking the screen.
+- **Hashes are HMAC-SHA256**, from GLib. A plain hash would not do, because short
+  texts such as login codes can be guessed.
+- **The secret** is random, created when the extension is enabled, never saved, and
+  dropped on disable.
+- **An entry holds** the hash, the app names and whether the banner was dismissed.
+  It never holds text or a reference to a notification.
+- **Expired entries** are removed at the next lookup. Memory is emptied on disable,
+  which includes locking the screen.
 - **Text and hashes are never logged.**
 
-This keeps the feature from creating a second store of messages. It does not
-protect against something that can already read GNOME Shell's memory or run code
-in it, since that can also read the notification center.
+This keeps the feature from creating a second store of messages. It does not protect
+against something that can already read GNOME Shell's memory or run code in it, since
+that can also read the notification center.
 
 ### Cache
 
-While a banner is waiting or on screen, its card holds the occurrence. When the
-banner leaves, the occurrence moves to the cache for whatever remains of its time.
-Lookups cover both and pick the oldest by arrival time.
-
-Use [`quick-lru`](https://github.com/sindresorhus/quick-lru) (MIT, no
-dependencies) with one entry per occurrence, its own `maxAge`, and a maximum of 500
-entries. It only drops expired entries when they are accessed, so one GLib timeout
-is set for the next expiry. It iterates over the cache to clear it and is removed
-on disable.
+Use [`quick-lru`](https://github.com/sindresorhus/quick-lru) (MIT, no dependencies)
+with Remember For as `maxAge` and a maximum of 500 entries. It has no timers.
 
 The build is plain `tsc` and GJS can't resolve npm package names. `scripts/cli
-build` therefore copies the module, unmodified, and its licence from
-`node_modules` to `dist/vendor`. The source imports it by relative path with a type
+build` therefore copies the module, unmodified, and its licence from `node_modules`
+to `dist/vendor`. The source code imports it by relative path with a type
 declaration beside it.
 
-## What changes elsewhere
+## What changes in the code
 
 | Place | Change |
 | --- | --- |
-| `NotificationStack` | Joins copies when a banner is requested, owns the merged card and its copies, passes a banner on, clears copies |
-| New occurrence store | Hashing, cache, expiry timer |
-| New source tray widget | Icons, label, count and hover |
-| `NotificationDaemonManager` | Passes on the sender's D-Bus connection from the Notify call |
-| `SettingsManager` | New settings, extraction, opt-out lookup |
-| Settings window | Duplicates tab, with parts shared with Grouping |
-| Import and export | The new application list |
-| `scripts/cli` | Vendoring `quick-lru` |
+| `FocusManager` | The first step above |
+| `NotificationStack` | The decisions for new notifications, edits and banners that end, in domain terms |
+| New: prepared text and hash | Markup, ignored text, trimming, keyed hash |
+| New: memory | `quick-lru` behind "remember" and "find" |
+| New: app tray widget | Icons, label and pointer states |
+| `Notification.destroy` override | Reports "dismissed" or "withdrawn" |
+| `SettingsManager`, settings window, import and export | The settings above |
+| `scripts/cli` | Copies `quick-lru` |
 
-- **List layout with one visible notification** uses GNOME's own banner today.
-  While merging is on, it has to go through `NotificationStack` as well.
-- **Late copies are cleared after their request has been answered.** Destroying a
-  copy while the app is still waiting for its notification ID would send
-  "closed" for an ID the app doesn't know yet. The copy is therefore added
-  silently and destroyed in an idle callback, which is cancelled on disable.
+- **List layout with one visible notification** uses GNOME's own banner today. While
+  merging is on, it goes through `NotificationStack` too. GNOME's limit of three
+  waiting banners and its shortcut for focusing the active notification then no
+  longer apply, as already happens with several visible notifications.
+- **Late copies are cleared only after GNOME has answered the app's request.**
+  Otherwise the app would be told that a notification was closed before it knows its
+  ID. The late copy is added silently and cleared in an idle callback, which is
+  cancelled on disable.
 
 ## Edge cases
 
 | Case | Behaviour |
 | --- | --- |
-| Copies have different positions or monitors through patterns | They join the first app's banner where it is |
-| The banner is still waiting in the queue | Copies join it; its sound plays once, when it appears |
-| An app is opted out while its copy is in a merged banner | The banner stays as it is; the next notification uses the new setting |
-| A website sends a title without a message | Chrome's body is only the address and Firefox's is empty, so they don't match |
-| Two apps send unrelated notifications with the same generic text | They merge; opt one of them out |
-| Rate limiting hides a copy | It adds no icon and isn't remembered |
+| A joined copy has another position or monitor through a pattern | It joins the banner where it is |
+| An app is opted out while its copy is on a banner | The banner stays as it is; its next notification uses the new setting |
+| Unrelated notifications have the same generic text | They merge; opt one of the apps out |
+| Rate limiting closes an app's second notification | It never reaches merging. This is the default in the List layout for 5 seconds |
+| A joined app withdraws, then sends the same text again | A second event with its own banner |
+| Two events, both banners gone, then two late copies from another app | The first stays silent; the second gets a banner, because memory has one entry per hash |
+| The first app edits its text, then another app reports the old text for the first time | It gets its own banner |
+| Two apps edit a merged notification to the same new text, the joined app first | Two banners |
+| An app sends an edit after its banner has left, even with the same text | A second event with its own banner, as today |
 
 ## Out of scope
 
-- Opt-out by title or body pattern (planned for later). Application entries can
-  gain a list of matchers without changing the meaning of `merge`.
-- Merging repeats from one source, which would also cover Chrome profiles.
+- Opt-out by title or body pattern (planned for later). App entries can gain
+  matchers without changing the meaning of `merge`.
+- Merging repeats from one app, which would also cover browser profiles.
 - Approximate matching, such as ignoring numbers or case.
 - Merging copies in the notification center or in top bar counts.
-- A preview in the settings window that shows the text a pattern extracts.
+- A preview of prepared text in the settings window.
 
 ## Verified facts
 
 Checked in December 2026 with a stand-in notification service that reports GNOME's
-capabilities. Real Flatpak and Snap installs in a live GNOME session were not
-tested.
+capabilities. Real Flatpak and Snap installs in a live GNOME session were not tested.
 
-- **Text:** Chrome 159 sent `localhost:8124⏎⏎Fix A &amp; B &lt;pagination&gt;`,
-  and Firefox 162 sent `Fix A &amp; B &lt;pagination&gt;`. With the prefilled
-  pattern both give the same text. Brave and Edge use Chrome's format.
+- **Text:** Chrome 159 sent `localhost:8124⏎⏎Fix A &amp; B &lt;pagination&gt;`, and
+  Firefox 162 sent `Fix A &amp; B &lt;pagination&gt;`. Without a message, Chrome sent
+  only the address and Firefox an empty body. Brave and Edge use Chrome's format.
 - **Names**, from the packages or their sources: Chrome is "Google Chrome"
   everywhere. Chromium is "Chromium Web Browser" on Debian, Fedora and Snap, and
   "Chromium" on Flathub.
@@ -448,16 +427,18 @@ tested.
   without markup. Line breaks survive in both.
 - **Urgency:** for notifications that ask to stay on screen, Chrome sends critical
   urgency and Firefox sends none, so copies of one event can differ.
+- **Destroy reasons:** the rule for telling a dismissal from quitting was right for
+  closing, opening, an action button and quitting, when run with GNOME's own classes
+  outside the Shell.
 - **Shexli** reports nothing new with `quick-lru` 8.0.0 in `dist/vendor`.
 
 ## Decisions
 
-1. **Scope:** generic, with browser differences handled only by prefilled
-   patterns.
-2. **Activation:** opt-in globally, opt-out per application.
-3. **Look:** the source tray, with colour icons.
-4. **Sources:** app name plus D-Bus connection where available, so separate
-   processes of one app can merge.
-5. **Clearing:** dismissing or opening a merged banner clears every copy.
-6. **Timer:** joining copies don't restart it unless Restart Timer is on.
-7. **Memory:** 30 seconds from the first copy, stored as keyed hashes.
+1. **Scope:** generic; browser differences are handled only by prefilled settings.
+2. **Activation:** off by default, with an opt-out per app.
+3. **Look:** the app tray, with all icons in colour.
+4. **Apps:** identified by name only.
+5. **Dismissing or opening** clears every copy, including late ones.
+6. **The first app decides** how long the banner lives: it is never passed on.
+7. **Timer:** joining doesn't restart it unless Restart Timer is on.
+8. **Memory:** 30 seconds from when the banner leaves, as keyed hashes.
