@@ -47,10 +47,12 @@ The spec, the code and the settings window use these words with these meanings.
 | **Prepared text** | The title and body after markup is converted to plain text, the app's ignored text is removed, and whitespace is trimmed. |
 | **Hash** | Keyed hash of the prepared title and body together. Same prepared text, same hash. |
 | **Banner** | The popup for an event. It belongs to the event, not to an app. |
-| **Attached** | A notification is attached to its event while the banner is up, until its app withdraws it or quits. |
+| **Attached** | A notification is attached to its event while the banner is up, until its app withdraws it, quits, or edits it to a different text. |
 | **Duplicate** | A notification about an event that another app already reported. |
 | **Header app** | The app shown in the banner's header: the one that has been attached longest. It can change. |
 | **Also from** | The icons of the other attached apps, in the banner's header. |
+| **Merged banner** | A banner with notifications of several apps attached. |
+| **Kept banner** | A merged banner that stays up after it was opened, because of a [persistent notification](#kept-banners). |
 | **Handled** | You dismissed or opened the event. An event whose banner left in any other way is not handled. |
 | **Clear** | Dismiss a notification everywhere, including the notification center. |
 | **Persistent notification** | A notification that its app marks to stay after it is opened. GNOME calls it "resident". |
@@ -68,10 +70,11 @@ not as required names:
 
 ```ts
 if (!mayInterrupt(notification)) return;
+if (!canMerge(notification)) return showAsToday(notification);
 const event = findKnownEvent(notification);
 if (!event) return present(newEvent(notification));
+if (event.isUp && !event.isHandled) return event.attach(notification);
 if (event.isHandled) return clear(notification);
-if (event.isUp) return event.attach(notification);
 keepSilently(notification);
 ```
 
@@ -246,7 +249,7 @@ flowchart TD
     B -- yes --> C{Same hash<br/>as the event?}
     C -- yes --> D{Is it the only one<br/>attached?}
     D -- yes --> R[Refresh the banner as today]
-    D -- no --> S[Nothing changes]
+    D -- no --> S[The text shown<br/>stays as it is]
     C -- no --> E{Is it the only one attached,<br/>and is the new text a new event?}
     E -- yes --> F[Show the new text in the<br/>same banner; take the new hash]
     E -- no --> G[Detach it from the event]
@@ -256,6 +259,10 @@ flowchart TD
 Progress updates from one app therefore keep updating one banner. When two apps both
 edit to the same new text, they end up together on one new banner.
 
+- **An event that takes a new hash** starts a new list of apps, with only the attached one.
+- **Buttons** follow every edit by the header app, also when the text stays as it is.
+- **Settings that depend on the text**, such as patterns, follow the new text, as today.
+
 ## Deduplicate
 
 | The event is… | The duplicate… |
@@ -264,8 +271,8 @@ edit to the same new text, they end up together on one new banner.
 | Handled | Is cleared. While a [kept banner](#kept-banners) is up, a persistent duplicate is attached instead |
 | Not handled, and its banner has left | Stays silently in the notification center, marked as seen |
 
-In all cases the app is added to the event's list of apps, so the same app sending the
-text again is a new event.
+In all cases the app is added to the event's list of apps, and stays on it when its
+notification is detached. The same app sending the text again is therefore a new event.
 
 When a duplicate joins a banner:
 
@@ -282,7 +289,7 @@ each in its own app's group.
 
 ### Look
 
-![Also from with one, two and six apps, the pointer on an icon, a duplicate joining, and a banner in a pile](images/app-tray.png)
+![Also from with one, two and six apps, the pointer on an icon, a duplicate joining, and a banner in a pile](images/also-from.png)
 
 - **The header** shows the icon and name of the header app, as in GNOME. On the right,
   before the close button, it reads "also from" with the icons of the other apps.
@@ -326,9 +333,9 @@ the notifications there.
 flowchart TD
     A{What happened?}
     A -- dismissed --> B[Clear all attached<br/>notifications]
-    A -- opened --> K{Several apps, and a<br/>persistent notification?}
+    A -- opened --> K{Merged or already kept, with<br/>a persistent notification?}
     K -- no --> B
-    K -- yes --> P[Clear the others; the<br/>banner is kept up]
+    K -- yes --> P[Clear the ordinary ones;<br/>the banner is kept up]
     B --> C[Banner leaves;<br/>remember as handled]
     A -- timed out, Escape, or<br/>notification center opened<br/>while waiting --> D[Banner leaves; notifications stay<br/>in the notification center]
     D --> E[Remember as not handled]
@@ -337,10 +344,12 @@ flowchart TD
     F -- no --> H[Banner leaves; remember as<br/>not handled if it was shown]
 ```
 
-- **Dismissing** is the close button, or dismissing any attached notification in the
-  notification center.
+- **Dismissing** is the close button, dismissing any attached notification in the
+  notification center, or switching to an attached app with
+  [Clear Notifications on Focus](#clear-notifications-on-focus).
 - **Opening** always opens one app: the header app for a click on the banner, or the app
-  whose icon you click. The other apps' notifications are cleared, not opened.
+  whose icon or notification in the notification center you click. The other apps'
+  notifications are cleared, not opened.
 - **An action button** belongs to the header app, runs once, and counts as opening. The
   exception is a button of a persistent notification, such as "Next track", which leaves
   the banner as it is.
@@ -361,7 +370,9 @@ ones remain, the banner stays up with only those, and the event counts as handle
   focus to it, which would otherwise dismiss the banner right away.
 - **It is remembered as handled**, however it leaves.
 
-A banner that only one app reported is not kept: opening it makes it leave, as today.
+- **Opening it again** opens an app as usual, and the banner stays.
+
+A banner that isn't merged when you open it is not kept: it leaves, as today.
 
 ### Clear Notifications on Focus
 
@@ -380,7 +391,7 @@ has left, and `FocusManager` must then be told about each of them.
   replaces the first.
 - **A changed Remember For** applies to banners that leave from then on.
 - **Turning merging off** empties the memory. Banners that are up stay as they are until
-  they leave.
+  they leave. Turning it on applies to notifications that arrive from then on.
 
 ### Privacy
 
@@ -449,7 +460,8 @@ when a duplicate arrives. While merging is off, no stand-ins are used.
 
 `NotificationStack` needs these changes:
 
-- **Settings** of a banner are looked up by the app that first reported the event.
+- **Settings** of a banner are looked up by the app that first reported the event and the
+  text shown. This includes the sound.
 - **Piles** are matched by that app's name for events, not by GNOME's source.
 - **When a source disappears**, only its own banners are removed, not a whole pile that
   also holds other events.
@@ -526,9 +538,9 @@ Tried with throwaway code in a headless session, with test apps on D-Bus.
 - **Clear Notifications on Focus:** the fix was compared with the old build. Notifications
   of the focused app now stay until their banner has left.
 
-### Apps
+### Apps and packages
 
-Checked with a test notification service that reports GNOME's capabilities.
+Apps were checked with a test notification service that reports GNOME's capabilities.
 
 - **Text:** Chrome 159 sent `localhost:8124⏎⏎Fix A &amp; B &lt;pagination&gt;`, and
   Firefox 162 sent `Fix A &amp; B &lt;pagination&gt;`. Without a message, Chrome sent
@@ -541,7 +553,7 @@ Checked with a test notification service that reports GNOME's capabilities.
   without markup. Line breaks survive in both.
 - **Urgency:** for notifications that ask to stay on screen, Chrome sends critical
   urgency and Firefox sends none, so notifications about one event can differ.
-- **Shexli** reports nothing new with `quick-lru` 8.0.0 in `dist/vendor`.
+- **Shexli**, run on a build of the extension, reports nothing new with `quick-lru` 8.0.0 in `dist/vendor`.
 
 ### Not tested
 
