@@ -160,7 +160,8 @@ Array<{
 ```
 
 If an app is listed twice, the first entry counts. Import and export include the
-list. A file without it, such as an older export, leaves the current list alone.
+list. An import adds or replaces single apps, like grouping rules, and never removes
+others. A file without the list, such as an older export, leaves it alone.
 
 ### Prefilled apps
 
@@ -230,8 +231,8 @@ markup, `&amp;` is literal and must stay.
 These are never compared or remembered, and get their banner exactly as today:
 
 - notifications from an opted-out app;
-- notifications for which the extension is switched off, globally or by a disabled
-  pattern;
+- notifications for which the extension is switched off. A disabled pattern doesn't
+  switch it off: the pattern is skipped, as today;
 - transient notifications, which GNOME removes together with their banner;
 - notifications whose prepared title and body are both empty.
 
@@ -316,7 +317,9 @@ With one app, the banner looks exactly as it does today.
 | Position, monitor, colours, timeout and pile | Stay as they are |
 
 The app that first reported the event decides the second and third row once. The banner
-therefore never moves, changes colour or restarts its timer because an app left.
+therefore never moves, changes colour or restarts its timer because an app left. Its
+settings keep counting after an edit, even if that app has left, and a duplicate from an
+app that is set to never time out doesn't make the banner permanent.
 
 **Do Not Disturb and GNOME's settings per app** follow the header app.
 
@@ -353,6 +356,10 @@ flowchart TD
   exception is a button of a persistent notification, such as "Next track", which leaves
   the banner as it is.
 - **Clearing** goes through GNOME, so every app is told that its notification was closed.
+- **A banner that is fading out** can still be opened or dismissed.
+- **Opening an app without a click action** makes GNOME remove all ordinary
+  notifications of that app. For its other events, this counts as the app withdrawing
+  them, because you only dealt with the one you opened.
 - **Turning an app's notifications off** in GNOME's settings counts as that app quitting.
 - **Once a banner has left**, its notifications are independent. Dismissing one in the
   notification center does not clear the others.
@@ -367,7 +374,9 @@ ones remain, the banner stays up with only those, and the event counts as handle
   in the notification center.
 - **Clear Notifications on Focus doesn't dismiss it.** Opening an app usually moves the
   focus to it, which would otherwise dismiss the banner right away.
-- **It is remembered as handled**, however it leaves.
+- **It is remembered as handled**, however it leaves. If its only attached app edits its
+  text to a new event, the banner stays without a time limit, but the new event is not
+  handled yet.
 
 - **Opening it again** opens an app as usual, and the banner stays.
 
@@ -483,8 +492,9 @@ point:
   notification when it is opened, and may destroy any other before its "activated" signal
   reaches the extension.
 - **Dismissed:** at the start of `Notification.destroy`, when the reason is `DISMISSED`
-  **and** the source is not itself being destroyed. An app that quits gives the same
-  reason, but its source is being destroyed.
+  **and** the source is not itself being destroyed or clearing its notifications because
+  the app was opened. An app that quits gives the same reason, but its source is being
+  destroyed.
 - **Withdrawn:** any other destruction, or the source leaving the message tray.
 
 ### Clearing a duplicate that just arrived
@@ -506,6 +516,7 @@ is added silently and cleared in an idle callback, which is cancelled on disable
 | An app edits a notification after its banner has left, even with the same text | A new event with its own banner, as today |
 | Two events with the same text, both banners gone, then two duplicates from another app | The first follows the event in memory; the second gets a banner, because memory has one entry per hash |
 | The only app attached edits its text, then another app reports the old text | A new event with its own banner |
+| The screen locks while a merged banner is waiting | Afterwards one of its notifications gets a banner. The others stay unread in the notification center and are no longer attached |
 | An app without a desktop file quits | GNOME keeps its notification, so it stays attached |
 | A persistent duplicate of a handled event arrives after the banner has left | It is cleared like any other duplicate |
 
