@@ -36,6 +36,7 @@ The spec, the code and the settings window use these words with these meanings.
 | **Late copy** | A match that arrives after the banner has left, while its hash is in memory. |
 | **Clear** | Dismiss a notification everywhere, including the notification center. |
 | **Persistent notification** | A notification that its app marks to stay after it is opened. GNOME calls it "resident". |
+| **Kept banner** | A merged banner that stays up after it was opened, because of a persistent notification on it. |
 | **App tray** | The row of app icons in the banner header. |
 
 "Source" is only used for GNOME's own object. A banner is **up** from the moment
@@ -282,7 +283,9 @@ flowchart TD
 flowchart TD
     A{What happened?}
     A -- dismissed --> B[Clear all copies]
-    A -- opened --> K[Clear all copies except<br/>persistent ones]
+    A -- opened --> K{Is a persistent<br/>notification on it?}
+    K -- no --> B
+    K -- yes --> P[Clear the others; the banner is kept<br/>until you dismiss it]
     B --> C[Banner leaves;<br/>remember it as dismissed]
     K --> C
     A -- timed out or Escape --> D[Banner leaves; copies stay<br/>in the notification center]
@@ -299,14 +302,35 @@ flowchart TD
   notification. An action button on a persistent notification leaves the banner as
   it is.
 - **Opening** is a click on the banner, which opens the first app, or on an app
-  icon, which opens that app. Persistent notifications, whether opened or not, stay
-  in the notification center until you dismiss them there.
+  icon, which opens that app. With a persistent notification on the banner, it
+  becomes a [kept banner](#kept-banners).
 - **Clearing** goes through GNOME, so every app is told that its notification was
   closed.
 - **Opening the notification center** ends a waiting banner, as today, because you
   can see its notification there. This counts as timed out.
 - **Once a banner has left**, its copies are independent. Dismissing one in the
   notification center does not clear the others.
+
+### Kept banners
+
+Opening a merged banner clears the ordinary notifications on it. If persistent ones
+remain, the banner stays up with only those:
+
+- **It has no time limit**, like a critical banner. It leaves when you dismiss it or
+  press Escape, or when its first app withdraws the notification or quits. Escape
+  leaves the persistent notifications in the notification center.
+- **If the first app's notification was an ordinary one**, it is cleared too. The
+  oldest persistent copy then opens a banner in its place, with the other persistent
+  copies joined to it.
+- **Cleared apps lose their icon but stay on the list of apps**, also on a banner that
+  took the place of another. The same app sending the text again is still a new event.
+- **A copy that joins later** is cleared if it is ordinary, because you have already
+  dealt with the event. A persistent one joins as usual.
+- **Clear Notifications on Focus doesn't dismiss it.** Opening an app usually moves
+  the focus to it, which would otherwise dismiss the banner right away.
+- **It is remembered as dismissed**, however it leaves.
+
+A banner without joined copies is not kept: opening it makes it leave, as today.
 
 ### Recognising how it ended
 
@@ -322,7 +346,8 @@ earliest point:
 - **Withdrawn:** any other destruction.
 
 Opening a banner inside a pile currently releases its card before GNOME destroys the
-notification. The copies must be cleared before the card is released.
+notification. The copies must be cleared before the card is released, and the card of a kept
+banner must not be released at all.
 
 ## Clear Notifications on Focus
 
@@ -335,7 +360,7 @@ focus can be deleted before it is seen. With merging, that would clear every cop
 - **An app that is already in focus** doesn't dismiss anything. Its notification is
   deleted only after the banner has left; the other copies stay.
 - **Switching to an app** while a banner it is on is up dismisses that banner and
-  clears all copies.
+  clears all copies, unless it is a [kept banner](#kept-banners).
 
 The first commit makes `FocusManager` wait for the extension's banners. Joined
 copies count as part of their banner as soon as merging is added.
@@ -451,7 +476,7 @@ capabilities. Real Flatpak and Snap installs in a live GNOME session were not te
 3. **Look:** the app tray, with all icons in colour.
 4. **Apps:** identified by name only.
 5. **Dismissing or opening** clears every copy, including late ones. Opening keeps
-   persistent notifications that were on the banner.
+   the banner up for persistent notifications on it.
 6. **The first app decides** how long the banner lives: it is never passed on.
 7. **Timer:** joining doesn't restart it unless Restart Timer is on.
 8. **Memory:** 30 seconds from when the banner leaves, as keyed hashes.
