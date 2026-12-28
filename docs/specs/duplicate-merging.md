@@ -1,8 +1,7 @@
 # Spec: merging duplicate notifications
 
-Status: agreed design, not implemented, except the fix to
-[Clear Notifications on Focus](#clear-notifications-on-focus). The banner design was
-tried in GNOME Shell 51; see [Verified facts](#verified-facts).
+Status: implemented. The banner design was tried in GNOME Shell 51 beforehand; see
+[Verified facts](#verified-facts).
 
 ## Goal
 

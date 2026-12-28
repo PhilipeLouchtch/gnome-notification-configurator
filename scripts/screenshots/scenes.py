@@ -314,6 +314,15 @@ def scene_split():
     clear()
 
 
+def scene_merged():
+    configure(duplicates={"enabled": True})
+    for app in ("Chat", "Mail", "Calendar"):
+        notify(app, "Marta approved !482", "Fix pagination on the merge request list")
+    time.sleep(1)
+    screenshot("merged", "banners")
+    clear()
+
+
 def scene_list():
     configure(stacking={"layout": "list", "maximumVisible": 3})
     notify("Chat", "Alex", "Lunch at noon?")
@@ -333,6 +342,7 @@ SCENES = {
     "overflow": scene_overflow,
     "list": scene_list,
     "split": scene_split,
+    "merged": scene_merged,
 }
 
 

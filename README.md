@@ -25,6 +25,8 @@ notification behavior that would not fit the upstream project.
   piles horizontally. See [Grouped banners](#grouped-banners)
 - **Pile grouping rules** - split an app's piles by a group key taken from the
   notification title or body. See [Pile grouping rules](#pile-grouping-rules)
+- **Duplicate merging** - show one banner when several apps send the same
+  notification. See [Duplicate merging](#duplicate-merging)
 - **GNOME 51 and newer only** - code paths for GNOME 46-50 have been removed:
   - banners always use `MessageList.NotificationMessage`
   - unredirect is handled by `global.compositor`
@@ -103,6 +105,28 @@ switch the global layout.
 - Each pile has its own timer and is placed like any other pile. The pile
   header and the notification center stay as GNOME draws them
 
+### Duplicate merging
+
+Turn on **Duplicates → Merge Duplicates** to get one banner when several apps
+report the same event with the same title and body. The banner shows the icons of
+the other apps under "also from"; click one to open the notification in that app.
+Opening or dismissing the banner deals with the notification for every app.
+
+- **Remember For** keeps a duplicate that arrives after the banner has left from
+  opening a new one. Only a keyed hash of the text is remembered, and only until
+  the extension is disabled or the screen is locked
+- **Restart Timer** gives the banner its full display time again when another app
+  joins it
+- **Apps** lists apps that never merge, or whose title or body contains text to
+  ignore. Chrome and Chromium are listed from the start, because they put the
+  site's address before the message. Other browsers built on Chromium, such as
+  Brave and Edge, need their own entry with the same expression
+- In the List layout, **Rate Limiting** closes repeated notifications of one app
+  before they are compared
+
+The full behaviour is described in
+[docs/specs/duplicate-merging.md](docs/specs/duplicate-merging.md).
+
 ## Features
 
 - **Global and Pattern-Based Rules** - Configure default behavior globally or
@@ -146,7 +170,8 @@ switch the global layout.
   enlarged text, dimmed or blurred artwork backgrounds, rounded small or
   full-height covers, and source-title visibility with optional regex matching
 - **Custom Margins** - Add top, bottom, left, and right notification margins
-- **Configuration Sync** - Export globals and patterns to a JSON file, or import
+- **Configuration Sync** - Export globals, patterns, grouping rules and duplicate
+  apps to a JSON file, or import
   selected entries. Expand conflicts to preserve individual non-default settings;
   patterns with identical app name, title, and body matchers are merged in place
 - **Test Notifications** - Send sample notifications from the preferences window
@@ -211,7 +236,7 @@ When upgrading to a newer GNOME release, add its version to `shell-version` in
 starts a headless GNOME Shell with a virtual monitor, sends notifications and
 saves screenshots of each scenario to `screenshots/` (grouped piles, hover
 fan-out, expiry, pile order, bottom-right placement, the visible pile limit,
-the list layout and piles split by grouping rules). A small helper extension in `scripts/screenshots` enables
+the list layout, piles split by grouping rules and merged duplicates). A small helper extension in `scripts/screenshots` enables
 GNOME Shell's unsafe mode inside the container so the script can drive the
 shell over D-Bus. Pass `SCENES=grouped,expiry` to run a subset.
 
