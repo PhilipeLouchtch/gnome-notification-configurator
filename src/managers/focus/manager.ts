@@ -75,7 +75,10 @@ export class FocusManager {
       this.pending.clear();
       for (const source of this.getFocusedSources()) {
         for (const notification of [...source.notifications]) {
-          if (this.shouldClear(notification)) {
+          if (
+            this.shouldClear(notification) &&
+            !this.notificationStack.isKept(notification)
+          ) {
             notification.destroy(NotificationDestroyedReason.DISMISSED);
           }
         }

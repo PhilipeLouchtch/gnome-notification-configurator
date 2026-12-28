@@ -6,6 +6,7 @@ import {
   Sound,
 } from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { Configuration, SettingsManager } from "../utils/settings.js";
+import { settingsApp } from "./stand-in.js";
 
 type NotificationSound = Sound & {
   _soundName?: string;
@@ -52,7 +53,7 @@ export class NotificationSoundManager {
   ): Configuration["sound"] | null {
     if (this.cancellable.is_cancelled()) return null;
     const configuration = this.settingsManager.getConfigurationFor(
-      notification.source?.title ?? "",
+      settingsApp(notification),
       notification.title,
       notification.body,
     );
