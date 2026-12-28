@@ -35,10 +35,11 @@ The spec, the code and the settings window use these words with these meanings.
 | **Memory** | Hashes of banners that have left, each with its app names and whether the banner was dismissed. |
 | **Late copy** | A match that arrives after the banner has left, while its hash is in memory. |
 | **Clear** | Dismiss a notification everywhere, including the notification center. |
+| **Persistent notification** | A notification that its app marks to stay after it is opened. GNOME calls it "resident". |
 | **App tray** | The row of app icons in the banner header. |
 
 "Source" is only used for GNOME's own object. A banner is **up** from the moment
-it starts waiting until it leaves. "Dismissed" in memory covers opening a banner
+it starts waiting until it leaves. In memory, "dismissed" covers opening a banner
 as well: either way, you have dealt with it.
 
 ### Code follows the domain
@@ -280,8 +281,10 @@ flowchart TD
 ```mermaid
 flowchart TD
     A{What happened?}
-    A -- dismissed or opened --> B[Clear all copies]
+    A -- dismissed --> B[Clear all copies]
+    A -- opened --> K[Clear all copies except<br/>persistent ones]
     B --> C[Banner leaves;<br/>remember it as dismissed]
+    K --> C
     A -- timed out or Escape --> D[Banner leaves; copies stay<br/>in the notification center]
     D --> E[Remember it as<br/>not dismissed]
     A -- notification withdrawn<br/>or app quit --> F{Which app?}
@@ -291,10 +294,13 @@ flowchart TD
     H -- no --> I[Banner leaves, nothing is remembered;<br/>the copies request a banner again]
 ```
 
-- **Dismissing or opening** counts through the banner, an app icon, an action
-  button or the close button, and also when any of its notifications is dismissed in
-  the notification center. Clicking the banner or an action button uses the first
-  app; clicking an icon opens that app.
+- **Dismissing** is the close button, dismissing any of the banner's notifications
+  in the notification center, or an action button after which GNOME closes the
+  notification. An action button on a persistent notification leaves the banner as
+  it is.
+- **Opening** is a click on the banner, which opens the first app, or on an app
+  icon, which opens that app. Persistent notifications, whether opened or not, stay
+  in the notification center until you dismiss them there.
 - **Clearing** goes through GNOME, so every app is told that its notification was
   closed.
 - **Opening the notification center** ends a waiting banner, as today, because you
@@ -302,16 +308,21 @@ flowchart TD
 - **Once a banner has left**, its copies are independent. Dismissing one in the
   notification center does not clear the others.
 
-### Telling a dismissal from an app quitting
+### Recognising how it ended
 
-GNOME reports both with the reason `DISMISSED`. They can be told apart at the start
-of `Notification.destroy`: it is a dismissal when the reason is `DISMISSED` **and**
-the source is not itself being destroyed. Any other destruction counts as withdrawn.
-Later signals are too late, because the source has already changed by then.
+GNOME uses the same steps for different endings, so each is recognised at the
+earliest point:
 
-Opening a banner inside a pile currently releases its card before GNOME destroys
-the notification. The banner must therefore still know its copies when the
-notification is destroyed, or they would not be cleared.
+- **Opened:** at the start of `Notification.activate`. GNOME doesn't destroy a
+  persistent notification when it is opened, and may destroy any other before its
+  "activated" signal reaches the extension.
+- **Dismissed:** at the start of `Notification.destroy`, when the reason is
+  `DISMISSED` **and** the source is not itself being destroyed. An app that quits
+  gives the same reason, but its source is being destroyed.
+- **Withdrawn:** any other destruction.
+
+Opening a banner inside a pile currently releases its card before GNOME destroys the
+notification. The copies must be cleared before the card is released.
 
 ## Clear Notifications on Focus
 
@@ -375,7 +386,7 @@ declaration beside it.
 | New: prepared text and hash | Markup, ignored text, trimming, keyed hash |
 | New: memory | `quick-lru` behind "remember" and "find" |
 | New: app tray widget | Icons, label and pointer states |
-| `Notification.destroy` override | Reports "dismissed" or "withdrawn" |
+| `Notification.activate` and `destroy` overrides | Report "opened", "dismissed" or "withdrawn" |
 | `SettingsManager`, settings window, import and export | The settings above |
 | `scripts/cli` | Copies `quick-lru` |
 
@@ -394,6 +405,7 @@ declaration beside it.
 | --- | --- |
 | A joined copy has another position or monitor through a pattern | It joins the banner where it is |
 | An app is opted out while its copy is on a banner | The banner stays as it is; its next notification uses the new setting |
+| A late copy is persistent, and the banner was dismissed or opened | It is cleared like any other late copy |
 | Unrelated notifications have the same generic text | They merge; opt one of the apps out |
 | Rate limiting closes an app's second notification | It never reaches merging. This is the default in the List layout for 5 seconds |
 | A joined app withdraws, then sends the same text again | A second event with its own banner |
@@ -438,7 +450,8 @@ capabilities. Real Flatpak and Snap installs in a live GNOME session were not te
 2. **Activation:** off by default, with an opt-out per app.
 3. **Look:** the app tray, with all icons in colour.
 4. **Apps:** identified by name only.
-5. **Dismissing or opening** clears every copy, including late ones.
+5. **Dismissing or opening** clears every copy, including late ones. Opening keeps
+   persistent notifications that were on the banner.
 6. **The first app decides** how long the banner lives: it is never passed on.
 7. **Timer:** joining doesn't restart it unless Restart Timer is on.
 8. **Memory:** 30 seconds from when the banner leaves, as keyed hashes.
