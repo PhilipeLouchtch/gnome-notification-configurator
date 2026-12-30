@@ -357,6 +357,8 @@ flowchart TD
   the banner as it is.
 - **Clearing** goes through GNOME, so every app is told that its notification was closed.
 - **A banner that is fading out** can still be opened or dismissed.
+- **A banner that was never shown** is not remembered when its app withdraws it, or when
+  Do Not Disturb drops it while it waits.
 - **Opening an app without a click action** makes GNOME remove all ordinary
   notifications of that app. For its other events, this counts as the app withdrawing
   them, because you only dealt with the one you opened.
