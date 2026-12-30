@@ -3,6 +3,7 @@ import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import type { SettingsManager, VerticalPosition } from "../utils/settings.js";
+import { settingsApp } from "./stand-in.js";
 
 export type BannerContent = St.Widget & {
   expanded: boolean;
@@ -183,7 +184,7 @@ export class BannerLifecycle {
     actor._busy = tray._busy;
     actor._bannerBlocked = tray._bannerBlocked;
     const configuration = this.settingsManager.getConfigurationFor(
-      notification.source?.title ?? "",
+      settingsApp(notification),
       notification.title,
       notification.body,
     );

@@ -7,13 +7,21 @@ import * as Layout from "resource:///org/gnome/shell/ui/layout.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as MessageList from "resource:///org/gnome/shell/ui/messageList.js";
 import * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
+import { type EventBanners, EventManager } from "../managers/events/manager.js";
+import { TypedEventEmitter } from "../utils/event-emitter.js";
+import { normalizeAppName } from "../utils/grouping.js";
 import { MonitorManager } from "../utils/monitors.js";
 import {
   type Configuration,
   SettingsManager,
   type StackLayout,
 } from "../utils/settings.js";
-import { applyNotificationTheme, shadeBackground } from "../utils/themes.js";
+import {
+  applyNotificationTheme,
+  makeColorStyle,
+  shadeBackground,
+} from "../utils/themes.js";
+import { AlsoFrom } from "./also-from.js";
 import { BannerLifecycle } from "./banner-lifecycle.js";
 import { getPanelMonitor, resolveNotificationMonitor } from "./monitors.js";
 import { createNotificationSlot } from "./notification-layout.js";
@@ -28,9 +36,10 @@ import {
   resolveBannerWidgets,
   setNotificationBodyHidden,
 } from "./notification-widgets.js";
+import { StandIn, settingsApp } from "./stand-in.js";
 
 type BannerMessage = PileMessage & {
-  _header: { expandButton: St.Button };
+  _header: St.BoxLayout & { expandButton: St.Button };
   connect_after: (signal: "close", callback: () => void) => number;
 };
 
@@ -63,6 +72,7 @@ type Card = {
   notification: MessageTray.Notification;
   pile: Pile;
   bin: PileCard | null;
+  alsoFrom: AlsoFrom | null;
   signals: number[];
   appearance: string;
   headerHidden: boolean;
@@ -70,6 +80,7 @@ type Card = {
 
 type Pile = {
   source: MessageTray.Source | null;
+  app: string;
   layout: StackLayout;
   key: string;
   groupKey: string | null;
@@ -131,9 +142,13 @@ const VERTICAL_ALIGNMENT: Record<
   bottom: Clutter.ActorAlign.END,
 };
 
-export class NotificationStack {
+export class NotificationStack implements EventBanners {
+  readonly events = new TypedEventEmitter<{
+    bannerLeft: [notification: MessageTray.Notification];
+  }>();
   private injectionManager = new InjectionManager();
   private monitors = new MonitorManager();
+  private eventManager: EventManager;
   private cards = new Map<MessageTray.Notification, Card>();
   private piles = new Set<Pile>();
   private originalStyles = new WeakMap<St.Widget, string | null>();
@@ -150,6 +165,7 @@ export class NotificationStack {
   private panelMonitorIndex = getPanelMonitor()?.index;
 
   constructor(private settingsManager: SettingsManager) {
+    this.eventManager = new EventManager(settingsManager, this);
     this.patchTray();
     this.reconnectSources();
     this.settingsListener = settingsManager.events.on("stackingChanged", () =>
@@ -197,7 +213,30 @@ export class NotificationStack {
         this.update();
       }),
     });
+    this.adoptQueue((notification) => this.receive(notification));
     this.update();
+  }
+
+  hasBanner(notification: MessageTray.Notification) {
+    return (
+      this.hasCard(notification) || this.eventManager.hasBanner(notification)
+    );
+  }
+
+  hasCard(notification: MessageTray.Notification) {
+    return this.cards.has(notification);
+  }
+
+  isKept(notification: MessageTray.Notification) {
+    return this.eventManager.isKept(notification);
+  }
+
+  get isCenterOpen() {
+    return this.tray._bannerBlocked;
+  }
+
+  bannerLeft(notification: MessageTray.Notification) {
+    this.events.emit("bannerLeft", notification);
   }
 
   private get tray() {
@@ -217,7 +256,7 @@ export class NotificationStack {
             manager.settingsManager.stackingEnabled ||
             manager.cards.size > 0
           ) {
-            manager.request(notification);
+            manager.receive(notification);
           } else {
             original.call(this, source, notification);
           }
@@ -251,13 +290,16 @@ export class NotificationStack {
           const processing = manager.processing;
           manager.processing = true;
           try {
+            const leaving = (card: Card) => card.notification.source === source;
             for (const pile of [...manager.piles]) {
-              if (pile.source === source) manager.removePile(pile, false, true);
-            }
-            for (const card of [...manager.cards.values()]) {
-              if (card.notification.source === source)
+              if (pile.cards.every(leaving)) {
+                manager.removePile(pile, false, true);
+                continue;
+              }
+              for (const card of pile.cards.filter(leaving).reverse())
                 manager.removeCard(card, false, true);
             }
+            manager.eventManager.sourceLeft(source);
             original.call(this, source);
           } finally {
             manager.processing = processing;
@@ -285,7 +327,7 @@ export class NotificationStack {
 
   private configuration(notification: MessageTray.Notification) {
     const configuration = this.settingsManager.getConfigurationFor(
-      notification.source?.title ?? "",
+      settingsApp(notification),
       notification.title,
       notification.body,
     );
@@ -311,44 +353,62 @@ export class NotificationStack {
     );
   }
 
-  private request(notification: MessageTray.Notification) {
+  mayInterrupt(notification: MessageTray.Notification) {
+    return (
+      !notification.acknowledged &&
+      notification.urgency !== MessageTray.Urgency.LOW &&
+      this.bannersAllowed(notification)
+    );
+  }
+
+  private receive(notification: MessageTray.Notification) {
+    if (
+      this.settingsManager.mergingEnabled ||
+      this.eventManager.isAttached(notification)
+    )
+      this.eventManager.receive(notification);
+    else this.request(notification);
+  }
+
+  request(notification: MessageTray.Notification) {
     if (notification.acknowledged) return;
     const existing = this.cards.get(notification);
-    if (existing) {
-      this.refreshCard(existing);
-      return;
-    }
-    if (
-      notification.urgency === MessageTray.Urgency.LOW ||
-      !this.bannersAllowed(notification)
-    )
-      return;
+    if (existing) this.refreshCard(existing);
+    else if (this.mayInterrupt(notification)) this.present(notification);
+  }
+
+  present(notification: MessageTray.Notification) {
     const configuration = this.configuration(notification);
     const layout = configuration.stacking.layout;
     const key = this.stackKey(configuration);
     const groupKey =
       layout === "grouped"
         ? this.settingsManager.getGroupKeyFor(
-            notification.source?.title ?? "",
+            settingsApp(notification),
             notification.title ?? "",
             notification.body ?? "",
           )
         : null;
+    const source = notification instanceof StandIn ? null : notification.source;
+    const app = normalizeAppName(settingsApp(notification));
     const pile =
       (layout === "grouped" &&
         [...this.piles].find(
           (candidate) =>
             candidate.layout === "grouped" &&
             !candidate.removing &&
-            candidate.source === notification.source &&
+            (source && candidate.source
+              ? candidate.source === source
+              : candidate.app === app) &&
             candidate.key === key &&
             candidate.groupKey === groupKey,
         )) ||
-      this.createPile(notification.source, layout, key, groupKey);
+      this.createPile(source, app, layout, key, groupKey);
     const card: Card = {
       notification,
       pile,
       bin: null,
+      alsoFrom: null,
       signals: [],
       appearance: "",
       headerHidden: false,
@@ -367,18 +427,26 @@ export class NotificationStack {
         notification.connect_after(`notify::${property}`, () => this.update()),
       );
     }
+    if (notification instanceof StandIn) {
+      card.signals.push(
+        notification.connect("notify::urgency", () => this.updateUrgency(card)),
+      );
+    }
     this.insertCard(card, configuration);
+    if (pile.widget) notification.playSound();
     this.update();
   }
 
   private createPile(
     source: MessageTray.Source | null,
+    app: string,
     layout: StackLayout,
     key: string,
     groupKey: string | null,
   ) {
     const pile: Pile = {
       source,
+      app,
       layout,
       key,
       groupKey,
@@ -418,7 +486,6 @@ export class NotificationStack {
     pile.cards.splice(index, 0, card);
     if (!pile.widget) return;
     pile.widget.addCard(this.createBin(card), index);
-    card.notification.playSound();
     if (index === 0) pile.lifecycle?.promote(card.notification);
   }
 
@@ -437,15 +504,45 @@ export class NotificationStack {
     }
     const configuration = this.configuration(card.notification);
     if (configuration.stacking.order !== "newest") return;
-    const index = pile.cards.indexOf(card);
-    if (index < 0) return;
-    pile.cards.splice(index, 1);
-    if (card.bin) pile.widget.removeCard(card.bin, false);
+    this.moveCard(card, configuration);
+    card.notification.playSound();
+    this.update();
+  }
+
+  private moveCard(card: Card, configuration: Configuration) {
+    const pile = card.pile;
+    pile.cards = pile.cards.filter((candidate) => candidate !== card);
+    if (card.bin) pile.widget?.removeCard(card.bin, false);
     card.bin = null;
     card.appearance = "";
     card.headerHidden = false;
     this.insertCard(card, configuration);
+  }
+
+  private updateUrgency(card: Card) {
+    const { notification, pile } = card;
+    if (
+      notification.urgency === MessageTray.Urgency.CRITICAL &&
+      this.front(pile) !== notification
+    )
+      this.moveCard(card, this.configuration(notification));
+    else if (this.isFront(card)) pile.lifecycle?.promote(notification);
     this.update();
+  }
+
+  refresh(standIn: StandIn) {
+    const card = this.cards.get(standIn);
+    if (card) this.refreshCard(card);
+  }
+
+  restartTimer(standIn: StandIn) {
+    const card = this.cards.get(standIn);
+    if (card && this.isFront(card)) card.pile.lifecycle?.refreshTimeout();
+  }
+
+  leave(standIn: StandIn, animate: boolean) {
+    const card = this.cards.get(standIn);
+    if (card) this.removeCard(card, animate);
   }
 
   private isFront(card: Card) {
@@ -455,7 +552,12 @@ export class NotificationStack {
     );
   }
 
-  private adoptQueue() {
+  private adoptQueue(
+    adopt = (notification: MessageTray.Notification) => {
+      this.eventManager.withdrawRequest(notification);
+      this.request(notification);
+    },
+  ) {
     if (!this.settingsManager.stackingEnabled || this.processing) return;
     const notifications = this.tray._notificationQueue.splice(0);
     this.processing = true;
@@ -470,9 +572,9 @@ export class NotificationStack {
         this.tray._notificationRemoved = true;
         this.tray._hideNotification(false);
         notification.acknowledged = false;
-        this.request(notification);
+        adopt(notification);
       }
-      for (const notification of notifications) this.request(notification);
+      for (const notification of notifications) adopt(notification);
     } finally {
       this.processing = false;
     }
@@ -855,8 +957,16 @@ export class NotificationStack {
         return false;
       }
     }
-    pile.removing = true;
+    this.startLeaving(pile);
     return true;
+  }
+
+  private startLeaving(pile: Pile) {
+    pile.removing = true;
+    for (const { notification } of pile.cards) {
+      if (notification instanceof StandIn)
+        this.eventManager.bannerLeaving(notification);
+    }
   }
 
   private createMessage(card: Card) {
@@ -867,6 +977,13 @@ export class NotificationStack {
     message.add_style_class_name("notification-banner");
     message._header.expandButton.hide();
     message.connect_after("close", () => this.removeCard(card, true));
+    if (card.notification instanceof StandIn) {
+      card.alsoFrom = new AlsoFrom(card.notification);
+      message._header.insert_child_below(
+        card.alsoFrom,
+        message._header.expandButton,
+      );
+    }
     return message;
   }
 
@@ -921,7 +1038,7 @@ export class NotificationStack {
     const hidden =
       configuration.enabled &&
       this.settingsManager.shouldHideAppTitleRowFor(
-        notification.source?.title ?? "",
+        settingsApp(notification),
         notification.title ?? "",
         notification.body ?? "",
       );
@@ -986,6 +1103,12 @@ export class NotificationStack {
     }
     if (hidden && !card.headerHidden)
       card.headerHidden = hideBannerAppTitleRow(bin);
+    card.alsoFrom?.setAppearance(
+      hidden,
+      configuration.colors.enabled
+        ? makeColorStyle(configuration.colors.theme.timeColor)
+        : "",
+    );
   }
 
   private timeoutSettings(
@@ -1017,6 +1140,10 @@ export class NotificationStack {
     this.cards.delete(card.notification);
     for (const signal of card.signals) card.notification.disconnect(signal);
     card.signals = [];
+    if (card.notification instanceof StandIn) {
+      this.eventManager.bannerGone(card.notification, preserve);
+      return;
+    }
     if (
       !preserve &&
       card.bin &&
@@ -1027,13 +1154,14 @@ export class NotificationStack {
         MessageTray.NotificationDestroyedReason.EXPIRED,
       );
     }
+    this.bannerLeft(card.notification);
   }
 
   private removePile(pile: Pile, animate: boolean, preserve = false) {
     if (!this.piles.has(pile)) return;
     if (animate && pile.lifecycle && !pile.entrance) {
       if (pile.removing) return;
-      pile.removing = true;
+      this.startLeaving(pile);
       pile.lifecycle.hide(true);
       return;
     }
@@ -1111,10 +1239,17 @@ export class NotificationStack {
     this.reconnectSources();
     // Cards that never got a banner go back to the tray; shown transient
     // ones expire as they would when the tray hides their banner.
-    const pending: MessageTray.Notification[] = [];
+    const pending = this.eventManager.unidentified.filter((notification) =>
+      this.mayInterrupt(notification),
+    );
     for (const card of [...this.cards.values()]) {
       const { notification } = card;
       const shown = notification.acknowledged;
+      if (notification instanceof StandIn) {
+        for (const signal of card.signals) notification.disconnect(signal);
+        if (!shown) pending.push(notification.header);
+        continue;
+      }
       this.releaseCard(card, !shown);
       if (!shown && notification.source?.notifications.includes(notification))
         pending.push(notification);
@@ -1123,6 +1258,8 @@ export class NotificationStack {
     this.piles.clear();
     this.queue = [];
     for (const pile of piles) this.destroyPile(pile);
+    this.cards.clear();
+    this.eventManager.dispose();
     for (const stack of this.stacks.values()) this.destroyStack(stack);
     this.stacks.clear();
     this.setUnredirect(false);

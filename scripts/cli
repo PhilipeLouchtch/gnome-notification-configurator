@@ -17,6 +17,10 @@ build() {
   npx tsc
   cp -r metadata.json schemas dist
 
+  mkdir -p dist/vendor
+  cp node_modules/quick-lru/index.js dist/vendor/quick-lru.js
+  cp node_modules/quick-lru/license dist/vendor/quick-lru.license
+
   glib-compile-schemas ./dist/schemas
   ./scripts/compile-locales.sh "$SLUG"
 }

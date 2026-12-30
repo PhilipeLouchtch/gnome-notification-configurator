@@ -98,6 +98,9 @@ export function configurationLabels(): Map<string, string> {
       "mediaPlayer.thumbnail": _("Media Player Thumbnail"),
       "mediaPlayer.source": _("Media Player Source"),
       "mediaPlayer.sourceRegex": _("Media Player Source Pattern"),
+      "duplicates.enabled": _("Merge Duplicates"),
+      "duplicates.rememberSeconds": _("Remember Duplicates For"),
+      "duplicates.restartTimer": _("Restart Timer on Duplicates"),
       "doNotDisturb.topBar": _("Top Bar in Do Not Disturb"),
     } satisfies Record<
       FieldPath<PatternConfiguration & GlobalConfiguration>,

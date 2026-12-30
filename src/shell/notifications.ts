@@ -62,7 +62,6 @@ export class NotificationsManager {
     this.notificationDaemonManager = new NotificationDaemonManager();
     this.sourceManager = new SourceManager(settingsManager);
     this.windowAttentionManager = new WindowAttentionManager();
-    this.focusManager = new FocusManager(settingsManager);
 
     this.monitorAdapter = new MonitorAdapter(settingsManager);
     this.fullscreenAdapter = new FullscreenAdapter(settingsManager, () =>
@@ -88,6 +87,11 @@ export class NotificationsManager {
 
     this.enable();
     this.notificationStack = new NotificationStack(settingsManager);
+    this.focusManager = new FocusManager(
+      settingsManager,
+      this.notificationStack,
+    );
+    this.focusManager.enable();
   }
 
   private positionSignalId?: number;
@@ -341,11 +345,9 @@ export class NotificationsManager {
     this.notificationDaemonManager.enable();
     this.sourceManager.enable();
     this.windowAttentionManager.enable();
-    this.focusManager.enable();
   }
 
   private disable() {
-    this.focusManager.disable();
     this.windowAttentionManager.disable();
     this.sourceManager.disable();
     this.notificationDaemonManager.disable();
@@ -357,6 +359,7 @@ export class NotificationsManager {
       this.settingsManager.events.off(this.bodySettingsListener);
     this.disconnectBannerBody();
     this.soundManager.dispose();
+    this.focusManager.disable();
     this.notificationStack.dispose();
     const widgets = resolveNotificationWidgets(getMessageTrayContainer());
     if (widgets) restoreNotificationBody(widgets);

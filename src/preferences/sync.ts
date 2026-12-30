@@ -3,6 +3,7 @@ import GLib from "gi://GLib";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
+import { parseDuplicateApps } from "../utils/duplicates.js";
 import { normalizeAppName, parseGroupingRules } from "../utils/grouping.js";
 import { SettingsManager } from "../utils/settings.js";
 import type { ConfigurationImport, ImportEntry } from "../utils/sync.js";
@@ -72,6 +73,9 @@ export function buildSyncPage(
                   settings.get_string("patterns"),
                 ),
                 grouping: parseGroupingRules(settings.get_string("grouping")),
+                duplicateApps: parseDuplicateApps(
+                  settings.get_string("duplicate-apps"),
+                ),
               },
               null,
               2,
@@ -172,6 +176,22 @@ export function buildSyncPage(
   return page;
 }
 
+function matchByApp<Entry extends { app: string }>(
+  current: Entry[],
+  incoming: Entry[],
+) {
+  const matched = new Set<number>();
+  return incoming.map((entry) => {
+    const index = current.findIndex(
+      (existing, existingIndex) =>
+        !matched.has(existingIndex) &&
+        normalizeAppName(existing.app) === normalizeAppName(entry.app),
+    );
+    if (index >= 0) matched.add(index);
+    return { entry, index, selected: true };
+  });
+}
+
 function showImportDialog(
   window: Adw.PreferencesWindow,
   settings: Gio.Settings,
@@ -182,22 +202,21 @@ function showImportDialog(
   const previousGlobal = settings.get_string("global");
   const previousPatterns = settings.get_string("patterns");
   const previousGrouping = settings.get_string("grouping");
+  const previousDuplicateApps = settings.get_string("duplicate-apps");
   const global = SettingsManager.parseGlobalConfiguration(previousGlobal);
   const patterns = SettingsManager.parsePatternConfigurations(previousPatterns);
   const grouping = parseGroupingRules(previousGrouping);
+  const duplicateApps = parseDuplicateApps(previousDuplicateApps);
   const entries: ImportEntry[] = [];
-  const matchedRules = new Set<number>();
-  const groupingEntries = configuration.grouping.map((rule) => {
-    const index = grouping.findIndex(
-      (existing, existingIndex) =>
-        !matchedRules.has(existingIndex) &&
-        normalizeAppName(existing.app) === normalizeAppName(rule.app),
-    );
-    if (index >= 0) matchedRules.add(index);
-    return { rule, index, selected: true };
-  });
+  const groupingEntries = matchByApp(grouping, configuration.grouping);
+  const duplicateEntries = matchByApp(
+    duplicateApps,
+    configuration.duplicateApps,
+  );
   const anySelected = () =>
-    [...entries, ...groupingEntries].some((entry) => entry.selected);
+    [...entries, ...groupingEntries, ...duplicateEntries].some(
+      (entry) => entry.selected,
+    );
   if (configuration.global)
     entries.push(
       createImportEntry(
@@ -322,20 +341,32 @@ function showImportDialog(
       row.set_enable_expansion(selected && entry.conflicts.size > 0);
     });
   }
-  for (const entry of groupingEntries) {
-    const title = entry.rule.app || _("Unnamed Application");
-    const row = new Adw.ActionRow({
-      title,
-      subtitle:
-        entry.index >= 0
-          ? _("Replaces an existing grouping rule")
-          : _("Add as a new grouping rule"),
-      use_markup: false,
-    });
+  const addAppCard = (
+    imported: { entry: { app: string }; selected: boolean },
+    subtitle: string,
+  ) => {
+    const title = imported.entry.app || _("Unnamed Application");
+    const row = new Adw.ActionRow({ title, subtitle, use_markup: false });
     row.set_activatable_widget(
       addCard(row, title, (selected) => {
-        entry.selected = selected;
+        imported.selected = selected;
       }),
+    );
+  };
+  for (const imported of groupingEntries) {
+    addAppCard(
+      imported,
+      imported.index >= 0
+        ? _("Replaces an existing grouping rule")
+        : _("Add as a new grouping rule"),
+    );
+  }
+  for (const imported of duplicateEntries) {
+    addAppCard(
+      imported,
+      imported.index >= 0
+        ? _("Replaces an existing app under Duplicates")
+        : _("Add as a new app under Duplicates"),
     );
   }
   dialog.set_response_enabled("import", anySelected());
@@ -354,7 +385,8 @@ function showImportDialog(
       if (
         settings.get_string("global") !== previousGlobal ||
         settings.get_string("patterns") !== previousPatterns ||
-        settings.get_string("grouping") !== previousGrouping
+        settings.get_string("grouping") !== previousGrouping ||
+        settings.get_string("duplicate-apps") !== previousDuplicateApps
       ) {
         throw new Error(
           _(
@@ -410,9 +442,9 @@ function showImportDialog(
       const selectedGrouping = groupingEntries.filter(
         (entry) => entry.selected,
       );
-      for (const entry of selectedGrouping) {
-        if (entry.index >= 0) grouping[entry.index] = entry.rule;
-        else grouping.push(entry.rule);
+      for (const { entry, index } of selectedGrouping) {
+        if (index >= 0) grouping[index] = entry;
+        else grouping.push(entry);
       }
       if (
         selectedGrouping.length &&
@@ -420,6 +452,20 @@ function showImportDialog(
       ) {
         pending.revert();
         throw new Error(_("Grouping rules could not be saved."));
+      }
+      const selectedDuplicates = duplicateEntries.filter(
+        (entry) => entry.selected,
+      );
+      for (const { entry, index } of selectedDuplicates) {
+        if (index >= 0) duplicateApps[index] = entry;
+        else duplicateApps.push(entry);
+      }
+      if (
+        selectedDuplicates.length &&
+        !pending.set_string("duplicate-apps", JSON.stringify(duplicateApps))
+      ) {
+        pending.revert();
+        throw new Error(_("Apps under Duplicates could not be saved."));
       }
       pending.apply();
       onImported();

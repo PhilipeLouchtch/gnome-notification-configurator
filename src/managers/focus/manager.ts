@@ -9,6 +9,7 @@ import {
   NotificationDestroyedReason,
   type Source,
 } from "resource:///org/gnome/shell/ui/messageTray.js";
+import type { NotificationStack } from "../../shell/notification-stack.js";
 import type { SettingsManager } from "../../utils/settings.js";
 
 type ApplicationSource = Source & {
@@ -27,13 +28,17 @@ export class FocusManager {
   private focusedApplicationId?: string;
   private settingsListener?: number;
   private focusSignal?: number;
+  private bannerListener?: number;
   private traySignals: number[] = [];
   private sources = new Map<Source, TrackedSource>();
   private applicationSources = new Map<string, Set<Source>>();
   private pending = new Set<Notification>();
   private pendingIdle?: number;
 
-  constructor(private settingsManager: SettingsManager) {}
+  constructor(
+    private settingsManager: SettingsManager,
+    private notificationStack: NotificationStack,
+  ) {}
 
   enable() {
     this.settingsListener = this.settingsManager.events.on(
@@ -70,12 +75,19 @@ export class FocusManager {
       this.pending.clear();
       for (const source of this.getFocusedSources()) {
         for (const notification of [...source.notifications]) {
-          if (this.shouldClear(notification)) {
+          if (
+            this.shouldClear(notification) &&
+            !this.notificationStack.isKept(notification)
+          ) {
             notification.destroy(NotificationDestroyedReason.DISMISSED);
           }
         }
       }
     });
+    this.bannerListener = this.notificationStack.events.on(
+      "bannerLeft",
+      (notification) => this.deferNotification(notification),
+    );
     this.traySignals = [
       Main.messageTray.connect("source-added", (_tray, source: Source) => {
         this.watchSource(source);
@@ -199,7 +211,8 @@ export class FocusManager {
           this.pending.delete(notification);
         } else if (
           tray._notification !== notification &&
-          !queued.has(notification)
+          !queued.has(notification) &&
+          !this.notificationStack.hasBanner(notification)
         ) {
           this.pending.delete(notification);
           notification.destroy(NotificationDestroyedReason.DISMISSED);
@@ -218,6 +231,10 @@ export class FocusManager {
     if (this.focusSignal !== undefined) {
       this.windowTracker.disconnect(this.focusSignal);
       this.focusSignal = undefined;
+    }
+    if (this.bannerListener !== undefined) {
+      this.notificationStack.events.off(this.bannerListener);
+      this.bannerListener = undefined;
     }
     for (const signal of this.traySignals) {
       Main.messageTray.disconnect(signal);

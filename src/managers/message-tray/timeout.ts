@@ -1,3 +1,4 @@
+import { settingsApp } from "../../shell/stand-in.js";
 import type { SettingsManager } from "../../utils/settings.js";
 import type {
   MessageTrayManager,
@@ -14,7 +15,7 @@ export class TimeoutAdapter {
       const notification = tray._notification;
       const configuration = notification
         ? settingsManager.getConfigurationFor(
-            notification.source?.title ?? "",
+            settingsApp(notification),
             notification.title,
             notification.body,
           )

@@ -21,6 +21,12 @@
       <description>JSON array of per-application rules that split banner piles by a group key</description>
     </key>
 
+    <key name="duplicate-apps" type="s">
+      <default>'[{"app":"Google Chrome","merge":true,"ignoreTitle":"","ignoreBody":"^\\\\S+(?:\\\\n\\\\n|$)"},{"app":"Chromium","merge":true,"ignoreTitle":"","ignoreBody":"^\\\\S+(?:\\\\n\\\\n|$)"},{"app":"Chromium Web Browser","merge":true,"ignoreTitle":"","ignoreBody":"^\\\\S+(?:\\\\n\\\\n|$)"}]'</default>
+      <summary>Duplicate merging apps</summary>
+      <description>JSON array of per-application text to ignore when merging duplicate notifications, and applications that never merge</description>
+    </key>
+
     <!-- LEGACY -->
     <key name="notification-threshold" type="i">
       <default>5000</default>

@@ -1,3 +1,4 @@
+import { type DuplicateApp, normalizeDuplicateApp } from "./duplicates.js";
 import {
   GROUPING_FIELDS,
   type GroupingRule,
@@ -16,6 +17,7 @@ export type ConfigurationImport = {
   global: ConfigurationFields | null;
   patterns: ConfigurationFields[];
   grouping: GroupingRule[];
+  duplicateApps: DuplicateApp[];
 };
 export type ImportEntry = {
   title: string;
@@ -157,6 +159,20 @@ function validateGroupingRule(candidate: unknown): GroupingRule {
   return normalizeGroupingRule(candidate);
 }
 
+function validateDuplicateApp(candidate: unknown): DuplicateApp {
+  if (
+    !isObject(candidate) ||
+    typeof candidate.app !== "string" ||
+    typeof candidate.merge !== "boolean" ||
+    typeof candidate.ignoreTitle !== "string" ||
+    typeof candidate.ignoreBody !== "string" ||
+    Object.keys(candidate).length !== 4
+  ) {
+    throw new Error("Invalid duplicate app.");
+  }
+  return normalizeDuplicateApp(candidate);
+}
+
 export function parseConfigurationImport(
   contents: string,
 ): ConfigurationImport {
@@ -164,7 +180,7 @@ export function parseConfigurationImport(
   if (
     !isObject(candidate) ||
     candidate.version !== 1 ||
-    !["global", "patterns", "grouping"].some((key) =>
+    !["global", "patterns", "grouping", "duplicateApps"].some((key) =>
       Object.hasOwn(candidate, key),
     )
   ) {
@@ -177,6 +193,12 @@ export function parseConfigurationImport(
   }
   if (candidate.grouping !== undefined && !Array.isArray(candidate.grouping)) {
     throw new Error("Expected a list of grouping rules.");
+  }
+  if (
+    candidate.duplicateApps !== undefined &&
+    !Array.isArray(candidate.duplicateApps)
+  ) {
+    throw new Error("Expected a list of duplicate apps.");
   }
   return {
     global:
@@ -202,6 +224,7 @@ export function parseConfigurationImport(
       );
     }),
     grouping: (candidate.grouping ?? []).map(validateGroupingRule),
+    duplicateApps: (candidate.duplicateApps ?? []).map(validateDuplicateApp),
   };
 }
 
